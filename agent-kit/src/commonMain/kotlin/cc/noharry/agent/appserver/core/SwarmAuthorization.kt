@@ -50,7 +50,7 @@ data class SwarmAuthorization(
     val canSpawn: Boolean = false,
     val maxDepth: Int = 1,
     val depth: Int = 1,
-    val perWakeDeadlineMillis: Long? = DEFAULT_PER_WAKE_DEADLINE_MILLIS,
+    val perWakeDeadlineMillis: Long? = null,
     val expiresAtEpochMillis: Long? = null,
     val maxWakes: Int = DEFAULT_MAX_WAKES,
     val maxToolCallsPerWake: Int? = null,
@@ -125,7 +125,7 @@ data class SwarmAuthorization(
     companion object {
         const val SCHEMA_VERSION: Int = 1
         const val HARD_MAX_DEPTH: Int = 2
-        const val DEFAULT_MAX_WAKES: Int = 64
+        const val DEFAULT_MAX_WAKES: Int = Int.MAX_VALUE
         const val DEFAULT_PER_WAKE_DEADLINE_MILLIS: Long = 300_000L
         const val DEFAULT_LIFETIME_MILLIS: Long = 86_400_000L
 
@@ -165,8 +165,8 @@ data class SwarmAuthorization(
             parentCeiling: ConnectionCeiling? = null,
             parentAuth: SwarmAuthorization? = null,
             profileConstraint: SwarmProfileConstraint? = null,
-            lifetimeMillis: Long = DEFAULT_LIFETIME_MILLIS,
-            perWakeDeadlineMillis: Long? = DEFAULT_PER_WAKE_DEADLINE_MILLIS,
+            lifetimeMillis: Long? = null,
+            perWakeDeadlineMillis: Long? = null,
             maxWakes: Int = DEFAULT_MAX_WAKES,
             maxDepth: Int = 1,
             maxToolCallsPerWake: Int? = null,
@@ -192,7 +192,7 @@ data class SwarmAuthorization(
                 allowedProviderIds = bounds.allowedProviders, deniedProviderIds = bounds.deniedProviders,
                 canSpawn = canSpawn, maxDepth = effectiveMaxDepth, depth = depth,
                 perWakeDeadlineMillis = minPositive(perWakeDeadlineMillis, parentAuth?.perWakeDeadlineMillis),
-                expiresAtEpochMillis = minPositive(nowMillis + lifetimeMillis.coerceAtLeast(1L), parentAuth?.expiresAtEpochMillis),
+                expiresAtEpochMillis = minPositive(lifetimeMillis?.let { nowMillis + it.coerceAtLeast(1L) }, parentAuth?.expiresAtEpochMillis),
                 maxWakes = minOf(maxWakes.coerceAtLeast(1), parentAuth?.maxWakes ?: Int.MAX_VALUE),
                 maxToolCallsPerWake = minPositiveInt(maxToolCallsPerWake, parentAuth?.maxToolCallsPerWake),
                 maxRoundsPerWake = minPositiveInt(maxRoundsPerWake, parentAuth?.maxRoundsPerWake),

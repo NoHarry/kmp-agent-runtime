@@ -54,8 +54,8 @@ data class SwarmHostConfig(
     val maxActiveMembers: Int = 6,
     val maxDepth: Int = 1,
     val stallTimeoutMillis: Long = 120_000L,
-    val defaultLifetimeMillis: Long = SwarmAuthorization.DEFAULT_LIFETIME_MILLIS,
-    val defaultPerWakeDeadlineMillis: Long? = SwarmAuthorization.DEFAULT_PER_WAKE_DEADLINE_MILLIS,
+    val defaultLifetimeMillis: Long? = null,
+    val defaultPerWakeDeadlineMillis: Long? = null,
     val defaultMaxWakes: Int = SwarmAuthorization.DEFAULT_MAX_WAKES,
     val workspaceProvisioner: SwarmWorkspaceProvisioner? = null,
 ) {
@@ -63,7 +63,7 @@ data class SwarmHostConfig(
         require(maxActiveMembers >= 1) { "maxActiveMembers must be >= 1." }
         require(maxDepth in 0..SwarmAuthorization.HARD_MAX_DEPTH) { "maxDepth must be in 0..${SwarmAuthorization.HARD_MAX_DEPTH}." }
         require(stallTimeoutMillis >= 1L) { "stallTimeoutMillis must be >= 1." }
-        require(defaultLifetimeMillis >= 1L) { "defaultLifetimeMillis must be >= 1." }
+        require(defaultLifetimeMillis == null || defaultLifetimeMillis >= 1L) { "defaultLifetimeMillis must be >= 1." }
         require(defaultPerWakeDeadlineMillis == null || defaultPerWakeDeadlineMillis > 0L) { "defaultPerWakeDeadlineMillis must be positive." }
         require(defaultMaxWakes >= 1) { "defaultMaxWakes must be >= 1." }
     }

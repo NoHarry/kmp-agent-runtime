@@ -100,6 +100,6 @@ private fun computeCursorSeq(
 
 internal const val DEFAULT_COORDINATOR_WAIT_MS: Long = 60_000L
 private const val MIN_COORDINATOR_WAIT_MS: Long = 1_000L
-private const val MAX_COORDINATOR_WAIT_MS: Long = 120_000L
+private const val MAX_COORDINATOR_WAIT_MS: Long = 600_000L
 private const val POLL_FALLBACK_MS: Long = 500L
 private const val MAX_WAIT_MESSAGES: Int = 50

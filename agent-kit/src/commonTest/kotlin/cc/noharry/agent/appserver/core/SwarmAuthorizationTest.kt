@@ -151,4 +151,25 @@ class SwarmAuthorizationTest {
             }
         }
     }
+
+    @Test
+    fun defaultSwarmAuthorizationAndHostConfigImposeNoArbitraryTimeOrWakeCaps() {
+        val hostCfg = SwarmHostConfig(enableTools = true)
+        assertNull(hostCfg.defaultPerWakeDeadlineMillis)
+        assertNull(hostCfg.defaultLifetimeMillis)
+        assertEquals(Int.MAX_VALUE, hostCfg.defaultMaxWakes)
+
+        val derived = SwarmAuthorization.deriveMonotonic(
+            profilePolicy = ProfilePermissionPolicy(maxApprovalPolicy = ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
+            presetName = SwarmAuthorization.PRESET_WORKER,
+            nowMillis = 1_000L,
+        )
+        assertNull(derived.perWakeDeadlineMillis)
+        assertNull(derived.expiresAtEpochMillis)
+        assertNull(derived.computeWakeDeadlineEpochMillis(nowMillis = 999_999_999L))
+        assertEquals(Int.MAX_VALUE, derived.maxWakes)
+        assertNull(derived.maxRoundsPerWake)
+        assertNull(derived.maxToolCallsPerWake)
+        assertNull(derived.validateWake(nowMillis = 999_999_999L, usedWakeCount = 10_000))
+    }
 }
