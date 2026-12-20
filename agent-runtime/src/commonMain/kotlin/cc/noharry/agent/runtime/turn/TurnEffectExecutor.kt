@@ -12,6 +12,7 @@ import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionItem
 import cc.noharry.agent.session.ToolOutcomeEvent
 import cc.noharry.agent.session.TurnEvent
+import cc.noharry.agent.spi.RuntimeCommitStatus
 import cc.noharry.agent.spi.ToolSource
 import cc.noharry.agent.spi.model.ModelClientException
 import cc.noharry.agent.spi.model.ModelRequest
@@ -23,20 +24,30 @@ import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.tools.ToolDispatchRequest
 import cc.noharry.agent.runtime.tools.ToolExecutionOutcome
 import cc.noharry.agent.runtime.tools.ToolPreflight
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-/** Outcome of one interpreted [TurnEffect]: command to commit plus optional event emitted strictly after commit. */
+/** Outcome of one interpreted [TurnEffect]: command to commit plus optional events emitted strictly after commit. */
 internal data class InterpretResult(
     val command: TurnCommand,
-    val postCommitEvent: TurnEvent? = null,
-)
+    val postCommitEvents: List<TurnEvent> = emptyList(),
+) {
+    constructor(command: TurnCommand, postCommitEvent: TurnEvent?) : this(command, listOfNotNull(postCommitEvent))
+}
 
 /** Side-effect interpreter for [TurnEngine] handling model streaming, tool dispatch, waits, and completion hooks. */
 internal class TurnEffectExecutor(
@@ -48,17 +59,26 @@ internal class TurnEffectExecutor(
     private val emitBoth: suspend (SessionId, DefaultTurnHandle, TurnEvent) -> Unit,
 ) {
     private val waits = TurnWaitCoordinator(coordinator, emitBoth)
+    private val batchExecutor = ToolBatchExecutor(this)
 
     suspend fun interpret(state: TurnState, effect: TurnEffect, exec: TurnExecCtx): InterpretResult? = when (effect) {
-        is TurnEffect.RunModelRound -> InterpretResult(runModelRound(state, effect.round, exec))
+        is TurnEffect.RunModelRound -> InterpretResult(runModelRound(state, effect.round, effect.forceAggressiveCompaction, exec))
         is TurnEffect.DispatchTool -> dispatchTool(state, effect, exec)
+        is TurnEffect.DispatchToolBatch -> batchExecutor.dispatchBatch(state, effect.calls, exec)
         is TurnEffect.AwaitApproval -> InterpretResult(waits.awaitApproval(state, effect.approval, exec))
         is TurnEffect.AwaitAnswer -> InterpretResult(waits.awaitAnswer(state, effect.questionId, exec))
         is TurnEffect.EvaluateCompletionHooks -> InterpretResult(evaluateCompletionHooks(state, effect, exec))
         is TurnEffect.Finalize -> null
     }
 
-    private suspend fun runModelRound(state: TurnState, round: Int, exec: TurnExecCtx): TurnCommand {
+    internal fun remainingMillis(state: TurnState): Long? = waits.remainingMillis(state)
+
+    private suspend fun runModelRound(
+        state: TurnState,
+        round: Int,
+        forceAggressiveCompaction: Boolean,
+        exec: TurnExecCtx,
+    ): TurnCommand {
         val remaining = waits.remainingMillis(state)
         if (remaining != null && remaining <= 0L) {
             return TurnCommand.BudgetExceeded(RuntimeErrorCode.MODEL_LOOP_TIMEOUT.wireCode, "Turn wall-clock budget expired before round $round.")
@@ -72,11 +92,15 @@ internal class TurnEffectExecutor(
                 rawHistory
             }
         } ?: rawHistory
+        val aggressiveBudget = if (forceAggressiveCompaction) (promptAssembler.maxHistoryChars / 2).coerceAtLeast(1) else null
         val assembled = promptAssembler.assembleDetailed(
             sessionId = state.sessionId, turnId = state.turnId, prefix = exec.prefix,
-            history = workingHistory, challengeHints = state.pendingChallengeHints,
+            // Challenge hints are persisted chronologically via NoticeRecorded.modelPromptHint
+            // so they appear once at the challenged boundary without re-injecting on later rounds.
+            history = workingHistory, challengeHints = emptyList(),
             tools = exec.toolDispatcher.modelTools(), modelRef = exec.modelRef,
             reasoningEffort = exec.reasoningEffort, compactionOverride = exec.compactionStrategy,
+            budgetOverrideChars = aggressiveBudget, forceCompact = forceAggressiveCompaction,
         )
         if (assembled.compacted) {
             exec.compactionWatermarkRawCount = rawHistory.size
@@ -84,8 +108,9 @@ internal class TurnEffectExecutor(
         }
         recordModelRequest(state, round, assembled, exec)
         val roundStartMs = coordinator.nowMillis()
+        val attemptId = if (forceAggressiveCompaction) "${state.turnId.value}:r$round:compact" else "${state.turnId.value}:r$round"
         val bridge = TurnStreamBridge(
-            turnId = state.turnId, attemptId = "${state.turnId.value}:r$round",
+            turnId = state.turnId, attemptId = attemptId,
             redactor = coordinator.redactor, roundStartMillis = roundStartMs, nowMillis = coordinator.nowMillis,
         ) { ev -> emitBoth(state.sessionId, exec.handle, ev) }
         return collectModelAttempt(state, assembled.request, bridge, roundStartMs, exec)
@@ -178,15 +203,23 @@ internal class TurnEffectExecutor(
         if (remaining != null) withTimeout(remaining) { invoke() } else invoke()
     }
 
+    internal fun buildToolRequest(
+        state: TurnState,
+        call: PendingToolCall,
+        approvedSnapshot: cc.noharry.agent.runtime.tools.FrozenApprovedInvocation?,
+        approvedBy: cc.noharry.agent.ApprovalSource?,
+        exec: TurnExecCtx,
+    ): ToolDispatchRequest = ToolDispatchRequest(
+        sessionId = state.sessionId, turnId = state.turnId, spanId = state.spanId, callId = call.callId,
+        toolName = call.toolName, argumentsJson = call.argumentsJson, approvalPolicy = state.approvalPolicy,
+        rememberedDomains = state.rememberedDomains, deadlineEpochMillis = state.deadlineEpochMillis,
+        approvedSnapshot = approvedSnapshot, approvedBy = approvedBy,
+        policyEvaluator = exec.toolPolicyEvaluator,
+    )
+
     private suspend fun dispatchTool(state: TurnState, effect: TurnEffect.DispatchTool, exec: TurnExecCtx): InterpretResult {
         val call = effect.call
-        val req = ToolDispatchRequest(
-            sessionId = state.sessionId, turnId = state.turnId, spanId = state.spanId, callId = call.callId,
-            toolName = call.toolName, argumentsJson = call.argumentsJson, approvalPolicy = state.approvalPolicy,
-            rememberedDomains = state.rememberedDomains, deadlineEpochMillis = state.deadlineEpochMillis,
-            approvedSnapshot = effect.approvedSnapshot, approvedBy = effect.approvedBy,
-            policyEvaluator = exec.toolPolicyEvaluator,
-        )
+        val req = buildToolRequest(state, call, effect.approvedSnapshot, effect.approvedBy, exec)
         return when (val preflight = exec.toolDispatcher.preflight(req)) {
             is ToolPreflight.Rejected -> handleRejectedTool(state, call, preflight, exec)
             is ToolPreflight.NeedsApproval -> InterpretResult(
@@ -198,7 +231,7 @@ internal class TurnEffectExecutor(
         }
     }
 
-    private suspend fun handleRejectedTool(
+    internal suspend fun handleRejectedTool(
         state: TurnState,
         call: PendingToolCall,
         preflight: ToolPreflight.Rejected,
@@ -221,7 +254,7 @@ internal class TurnEffectExecutor(
         )
     }
 
-    private suspend fun executeReadyTool(
+    internal suspend fun executeReadyTool(
         state: TurnState,
         call: PendingToolCall,
         ready: ToolPreflight.Ready,
@@ -235,18 +268,38 @@ internal class TurnEffectExecutor(
             )
         }
         val startedItem = commitToolStart(state, call, ready, exec)
+        @OptIn(ExperimentalAtomicApi::class)
+        val dispatched = AtomicBoolean(false)
         val outcome = try {
-            runInterruptibleToolCall(ready, req, exec)
+            @OptIn(ExperimentalAtomicApi::class)
+            runInterruptibleToolCall(ready, req, exec) { dispatched.store(true) }
         } catch (cancelled: CancellationException) {
+            @OptIn(ExperimentalAtomicApi::class)
+            val commit = cancelledCommitStatus(ready, dispatched.load())
             if (exec.active.interruptSignal.isCompleted) {
-                return InterpretResult(TurnCommand.InterruptRequested(exec.active.interruptSignal.await()))
+                val reason = exec.active.interruptSignal.await()
+                val synth = settleCancelledOutcome(ready, exec, "TURN_INTERRUPTED", reason.ifBlank { "Turn interrupted." }, commit)
+                withContext(NonCancellable) {
+                    persistSettledToolResult(state, call, ready, startedItem, synth, exec)
+                    notifySettledToolOutcome(state, call, ready, synth, exec)
+                }
+                return InterpretResult(TurnCommand.InterruptRequested(reason))
             }
-            throw cancelled
+            if (currentCoroutineContext().isActive) {
+                settleCancelledOutcome(ready, exec, "TOOL_CANCELLED", cancelled.message ?: "Tool cancelled.", commit)
+            } else {
+                val synth = settleCancelledOutcome(ready, exec, "TURN_INTERRUPTED", cancelled.message ?: "Turn cancelled.", commit)
+                withContext(NonCancellable) {
+                    persistSettledToolResult(state, call, ready, startedItem, synth, exec)
+                    notifySettledToolOutcome(state, call, ready, synth, exec)
+                }
+                throw cancelled
+            }
         }
         return finishToolOutcome(state, call, ready, startedItem, outcome, exec)
     }
 
-    private suspend fun commitToolStart(
+    internal suspend fun commitToolStart(
         state: TurnState,
         call: PendingToolCall,
         ready: ToolPreflight.Ready,
@@ -260,17 +313,17 @@ internal class TurnEffectExecutor(
             assistantText = call.assistantText, reasoning = call.reasoning, thinkingSignature = call.thinkingSignature,
             approvedBy = ready.approvedBy,
         )
-        val seq = commitEvents(state, listOf(startEv), if (tool.isActing) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC, exec)
+        val seq = commitEvents(state, listOf(startEv), if (tool.requiresDurabilityBarrier) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC, exec)
         val startedItem = SessionItem.ToolCall(
-            id = ItemId(seq.toString()), turnId = state.turnId, tool = tool.exposedName, source = ToolSource.BACKEND,
-            server = tool.provider.providerId, arguments = coordinator.redactor.redactHostView(ready.canonicalArgs),
+            id = ItemId(seq.toString()), turnId = state.turnId, tool = coordinator.redactor.redactHostView(tool.exposedName), source = ToolSource.BACKEND,
+            server = coordinator.redactor.redactHostView(tool.provider.providerId), arguments = coordinator.redactor.redactHostView(ready.canonicalArgs),
             status = ItemStatus.IN_PROGRESS, approvedBy = ready.approvedBy,
         )
         emitBoth(state.sessionId, exec.handle, TurnEvent.ItemStarted(startedItem))
         return startedItem
     }
 
-    private suspend fun finishToolOutcome(
+    internal suspend fun finishToolOutcome(
         state: TurnState,
         call: PendingToolCall,
         ready: ToolPreflight.Ready,
@@ -278,7 +331,12 @@ internal class TurnEffectExecutor(
         outcome: ToolExecutionOutcome,
         exec: TurnExecCtx,
     ): InterpretResult = when (outcome) {
-        is ToolExecutionOutcome.BudgetExpiredBeforeDispatch -> InterpretResult(TurnCommand.BudgetExceeded(outcome.code, outcome.message))
+        is ToolExecutionOutcome.BudgetExpiredBeforeDispatch -> {
+            val synth = syntheticFailedOutcome(outcome.code, outcome.message, RuntimeCommitStatus.NOT_COMMITTED)
+            withContext(NonCancellable) { persistSettledToolResult(state, call, ready, startedItem, synth, exec) }
+            notifySettledToolOutcome(state, call, ready, synth, exec)
+            InterpretResult(TurnCommand.BudgetExceeded(outcome.code, outcome.message))
+        }
         is ToolExecutionOutcome.Completed -> {
             val tool = ready.tool
             notifyToolOutcome(
@@ -305,12 +363,80 @@ internal class TurnEffectExecutor(
         }
     }
 
+    /** Commits one settled tool result independently (avoiding multi-call single-frame `.flog` size overflow). */
+    internal suspend fun persistSettledToolResult(
+        state: TurnState,
+        call: PendingToolCall,
+        ready: ToolPreflight.Ready,
+        startedItem: SessionItem.ToolCall,
+        outcome: ToolExecutionOutcome.Completed,
+        exec: TurnExecCtx,
+    ) {
+        val tool = ready.tool
+        if (outcome.reconciledOperations.isNotEmpty()) {
+            exec.reconciler.applyResolutions(tool.provider.providerId, outcome.reconciledOperations)
+        }
+        val resultEvent = KernelEvent.ToolResult(
+            state.turnId, call.callId, tool.exposedName, outcome.output, outcome.status,
+            outcome.errorCode, outcome.commitStatus?.name, tool.provider.providerId, ready.operationId,
+        )
+        commitEvents(state, listOf(resultEvent), DurabilityMode.NO_SYNC, exec)
+        val doneItem = startedItem.copy(output = coordinator.redactor.redactHostView(outcome.output), status = outcome.status)
+        emitBoth(state.sessionId, exec.handle, TurnEvent.ItemCompleted(doneItem))
+    }
+
+    internal suspend fun notifySettledToolOutcome(
+        state: TurnState,
+        call: PendingToolCall,
+        ready: ToolPreflight.Ready,
+        outcome: ToolExecutionOutcome.Completed,
+        exec: TurnExecCtx,
+    ) {
+        val tool = ready.tool
+        notifyToolOutcome(
+            exec,
+            ToolOutcomeEvent(
+                sessionId = state.sessionId, turnId = state.turnId, round = state.round,
+                callId = call.callId, toolName = tool.exposedName, providerId = tool.provider.providerId,
+                operationId = ready.operationId, argumentsJson = ready.canonicalArgs,
+                outputJson = outcome.output, status = outcome.status, errorCode = outcome.errorCode,
+                recordedAtEpochMillis = coordinator.nowMillis(),
+            ),
+        )
+    }
+
+    private fun cancelledCommitStatus(ready: ToolPreflight.Ready, dispatched: Boolean): RuntimeCommitStatus =
+        if (dispatched && ready.tool.isActing) RuntimeCommitStatus.UNKNOWN else RuntimeCommitStatus.NOT_COMMITTED
+
+    private fun settleCancelledOutcome(
+        ready: ToolPreflight.Ready,
+        exec: TurnExecCtx,
+        code: String,
+        message: String,
+        commitStatus: RuntimeCommitStatus,
+    ): ToolExecutionOutcome.Completed {
+        if (ready.tool.isRequiredOnCall) {
+            exec.reconciler.recordOutcome(ready.operationId, ready.tool.provider.providerId, false, commitStatus, code)
+        }
+        return syntheticFailedOutcome(code, message, commitStatus)
+    }
+
+    private fun syntheticFailedOutcome(
+        code: String,
+        message: String,
+        commitStatus: RuntimeCommitStatus = RuntimeCommitStatus.NOT_COMMITTED,
+    ): ToolExecutionOutcome.Completed {
+        val json = buildJsonObject { put("ok", false); put("code", code); put("message", message) }.toString()
+        return ToolExecutionOutcome.Completed(json, ItemStatus.FAILED, code, commitStatus)
+    }
+
     private suspend fun runInterruptibleToolCall(
         ready: ToolPreflight.Ready,
         req: ToolDispatchRequest,
         exec: TurnExecCtx,
+        onDispatched: () -> Unit,
     ): ToolExecutionOutcome = runInterruptible(exec.active.interruptSignal) {
-        exec.toolDispatcher.execute(ready, req, exec.reconciler)
+        exec.toolDispatcher.execute(ready, req, exec.reconciler, onDispatched)
     }
 
     internal companion object {
@@ -366,7 +492,9 @@ internal class TurnEffectExecutor(
             try {
                 listener.onToolOutcome(event)
             } catch (c: CancellationException) {
-                throw c
+                if (!currentCoroutineContext().isActive) throw c
+                // Listener-internal cancellation (e.g. awaiting an externally cancelled Deferred)
+                // must never abort Ring-1 turn settlement.
             } catch (_: Throwable) {
                 // Ring-2 observer errors never corrupt Ring-1 turn execution.
             }

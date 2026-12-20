@@ -119,23 +119,81 @@ internal class InteractionRouter {
 
     private data class QuestionKey(val sessionId: SessionId, val questionId: String)
     private class PendingQuestion(
+        val originSessionId: SessionId,
+        val deliverySessionId: SessionId,
         val notification: QuestionAskedNotification,
         val deferred: CompletableDeferred<String>,
+        val targetConnectionIds: MutableSet<String>,
+        val enforceTargets: Boolean,
     )
 
-    suspend fun registerQuestion(notification: QuestionAskedNotification): CompletableDeferred<String> {
-        val key = QuestionKey(SessionId(notification.sessionId), notification.questionId)
+    suspend fun registerQuestion(
+        notification: QuestionAskedNotification,
+        originSessionId: SessionId = SessionId(notification.sessionId),
+        targetConnectionIds: Set<String> = emptySet(),
+    ): CompletableDeferred<String> {
+        val deliverySessionId = SessionId(notification.sessionId)
+        val key = QuestionKey(deliverySessionId, notification.questionId)
         val deferred = CompletableDeferred<String>()
         mutex.withLock {
             require(key !in pending) { "Question '${notification.questionId}' already pending on session '${notification.sessionId}'." }
-            pending[key] = PendingQuestion(notification, deferred)
+            pending[key] = PendingQuestion(
+                originSessionId = originSessionId,
+                deliverySessionId = deliverySessionId,
+                notification = notification,
+                deferred = deferred,
+                targetConnectionIds = targetConnectionIds.toMutableSet(),
+                enforceTargets = targetConnectionIds.isNotEmpty(),
+            )
         }
         return deferred
     }
 
-    suspend fun answerQuestion(sessionId: SessionId, questionId: String, answerText: String): Boolean {
-        val entry = mutex.withLock { pending.remove(QuestionKey(sessionId, questionId)) } ?: return false
+    suspend fun answerQuestion(
+        sessionId: SessionId,
+        questionId: String,
+        answerText: String,
+        connectionId: String? = null,
+    ): Boolean {
+        val entry = mutex.withLock {
+            val key = QuestionKey(sessionId, questionId)
+            val candidate = pending[key] ?: return@withLock null
+            if (candidate.enforceTargets && (connectionId == null || connectionId !in candidate.targetConnectionIds)) {
+                return@withLock null
+            }
+            pending.remove(key)
+        } ?: return false
         return entry.deferred.complete(answerText)
+    }
+
+    suspend fun failQuestionTargets(sessionId: SessionId, questionId: String, failedConnectionIds: Collection<String>): Boolean {
+        if (failedConnectionIds.isEmpty()) return false
+        val exhausted = mutex.withLock {
+            val key = QuestionKey(sessionId, questionId)
+            val entry = pending[key] ?: return@withLock null
+            if (!entry.enforceTargets) return@withLock null
+            entry.targetConnectionIds.removeAll(failedConnectionIds.toSet())
+            if (entry.targetConnectionIds.isEmpty()) pending.remove(key) else null
+        } ?: return false
+        exhausted.deferred.cancel(CancellationException("INTERACTION_UNAVAILABLE: question delivery failed"))
+        return true
+    }
+
+    suspend fun onConnectionDisconnected(connectionId: String): Int {
+        val removed = mutex.withLock {
+            val toCancel = mutableListOf<PendingQuestion>()
+            val it = pending.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next().value
+                if (entry.enforceTargets && entry.targetConnectionIds.remove(connectionId) && entry.targetConnectionIds.isEmpty()) {
+                    toCancel += entry
+                    it.remove()
+                }
+            }
+            toCancel
+        }
+        removed.forEach { it.deferred.cancel(CancellationException("INTERACTION_UNAVAILABLE: interactive subscriber disconnected")) }
+        return removed.size
     }
 
     suspend fun cancelQuestion(sessionId: SessionId, questionId: String, reason: String = "Cancelled"): Boolean {
@@ -146,8 +204,20 @@ internal class InteractionRouter {
 
     suspend fun cancelSession(sessionId: SessionId, reason: String = "Session closed"): Int {
         val removed = mutex.withLock {
-            val keys = pending.keys.filter { it.sessionId == sessionId }
+            val keys = pending.entries
+                .filter { it.value.deliverySessionId == sessionId || it.value.originSessionId == sessionId }
+                .map { it.key }
             keys.mapNotNull { pending.remove(it) }
+        }
+        removed.forEach { it.deferred.cancel(CancellationException(reason)) }
+        return removed.size
+    }
+
+    suspend fun cancelAll(reason: String = "Server shutting down"): Int {
+        val removed = mutex.withLock {
+            val all = pending.values.toList()
+            pending.clear()
+            all
         }
         removed.forEach { it.deferred.cancel(CancellationException(reason)) }
         return removed.size

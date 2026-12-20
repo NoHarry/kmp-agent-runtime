@@ -131,9 +131,14 @@ class BoardAndMailboxTest {
 
         now += 100L
         service.postMessage(treeId, fromMemberId = "m-w1", body = "secret handoff", directedTo = "verifier")
+        service.postMessage(treeId, fromMemberId = "m-w1", body = "report to lead", directedTo = "lead")
+        service.postMessage(treeId, fromMemberId = "m-v1", body = "report to @coordinator", directedTo = "@coordinator")
         val afterDirect = service.snapshot(treeId)
-        assertEquals(2, afterDirect.visibleMessagesFor("m-v1").size)
+        assertEquals(3, afterDirect.visibleMessagesFor("m-v1").size)
         assertEquals(1, afterDirect.visibleMessagesFor("m-e1").size)
+        assertEquals(3, afterDirect.visibleMessagesFor("coordinator").size)
+        assertTrue(afterDirect.visibleMessagesFor("coordinator").any { it.body == "report to lead" && it.directedTo == "coordinator" })
+        assertTrue(afterDirect.visibleMessagesFor("coordinator").any { it.body == "report to @coordinator" && it.directedTo == "coordinator" })
         assertEquals(service.fullReplaySnapshot(treeId), afterDirect)
         lease.release()
     }

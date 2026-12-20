@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -334,51 +335,83 @@ private fun JsonObjectBuilder.putAnthropicMessages(request: ModelRequest) {
     putJsonArray("messages") {
         // A load naming a tool the request does not declare would fail the whole request; such a load is left out.
         val declared = request.tools.mapTo(hashSetOf()) { it.name }
-        for (merged in request.messages.withMergedSystemUpdates()) {
-            val message = merged.copy(toolAdditions = merged.toolAdditions.filter { it in declared })
-            if (message.role == "system" && message.content.isBlank() && message.toolAdditions.isEmpty()) continue
-            add(buildJsonObject {
-                when {
-                    message.role == "system" -> {
-                        put("role", "system")
-                        putSystemUpdateContent(message)
+        val filtered = request.messages.withMergedSystemUpdates().mapNotNull { merged ->
+            val msg = merged.copy(toolAdditions = merged.toolAdditions.filter { it in declared })
+            if (msg.role == "system" && msg.content.isBlank() && msg.toolAdditions.isEmpty()) null else msg
+        }
+        var index = 0
+        while (index < filtered.size) {
+            val message = filtered[index]
+            when {
+                message.isAssistantToolCall() -> {
+                    val group = mutableListOf(message)
+                    while (index + 1 < filtered.size && filtered[index + 1].isAssistantToolCall()) {
+                        group += filtered[++index]
                     }
-                    message.isAssistantToolCall() -> {
-                        put("role", "assistant")
-                        putJsonArray("content") {
-                            anthropicThinkingBlock(message)?.let(::add)
-                            message.content.ifBlank { message.assistantText }.takeIf { it.isNotBlank() }?.let { said ->
-                                add(buildJsonObject {
-                                    put("type", "text")
-                                    put("text", said)
-                                })
-                            }
-                            add(buildJsonObject {
-                                put("type", "tool_use")
-                                put("id", message.toolCallId)
-                                put("name", message.toolName)
-                                put("input", parseObjectOrEmpty(message.toolArgumentsJson ?: "{}"))
-                            })
-                        }
-                    }
-                    message.isToolResult() -> {
-                        put("role", "user")
-                        putJsonArray("content") {
-                            add(buildJsonObject {
-                                put("type", "tool_result")
-                                put("tool_use_id", message.toolCallId)
-                                putAnthropicContent(message)
-                            })
-                        }
-                    }
-                    else -> {
-                        put("role", message.role)
-                        putAnthropicContent(message)
-                    }
+                    addAnthropicAssistantToolGroup(group)
                 }
-            })
+                message.isToolResult() -> {
+                    val group = mutableListOf(message)
+                    while (index + 1 < filtered.size && filtered[index + 1].isToolResult()) {
+                        group += filtered[++index]
+                    }
+                    addAnthropicToolResultGroup(group)
+                }
+                else -> addAnthropicSingleMessage(message)
+            }
+            index++
         }
     }
+}
+
+private fun JsonArrayBuilder.addAnthropicAssistantToolGroup(group: List<ModelMessage>) {
+    add(buildJsonObject {
+        put("role", "assistant")
+        putJsonArray("content") {
+            group.firstNotNullOfOrNull { anthropicThinkingBlock(it) }?.let(::add)
+            group.firstNotNullOfOrNull { m -> m.content.ifBlank { m.assistantText }.takeIf { it.isNotBlank() } }?.let { said ->
+                add(buildJsonObject {
+                    put("type", "text")
+                    put("text", said)
+                })
+            }
+            for (message in group) {
+                add(buildJsonObject {
+                    put("type", "tool_use")
+                    put("id", message.toolCallId)
+                    put("name", message.toolName)
+                    put("input", parseObjectOrEmpty(message.toolArgumentsJson ?: "{}"))
+                })
+            }
+        }
+    })
+}
+
+private fun JsonArrayBuilder.addAnthropicToolResultGroup(group: List<ModelMessage>) {
+    add(buildJsonObject {
+        put("role", "user")
+        putJsonArray("content") {
+            for (message in group) {
+                add(buildJsonObject {
+                    put("type", "tool_result")
+                    put("tool_use_id", message.toolCallId)
+                    putAnthropicContent(message)
+                })
+            }
+        }
+    })
+}
+
+private fun JsonArrayBuilder.addAnthropicSingleMessage(message: ModelMessage) {
+    add(buildJsonObject {
+        if (message.role == "system") {
+            put("role", "system")
+            putSystemUpdateContent(message)
+        } else {
+            put("role", message.role)
+            putAnthropicContent(message)
+        }
+    })
 }
 
 private fun JsonObjectBuilder.putAnthropicContent(message: ModelMessage) {
@@ -437,6 +470,7 @@ private fun anthropicWebSearchResult(item: JsonObject): ModelEvent.SearchActivit
         resultCount = item.array("content")?.size,
     )
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 private fun startAnthropicBlock(
     item: JsonObject,
     blocks: MutableMap<Int, AnthropicBlockAccumulator>,
@@ -448,13 +482,14 @@ private fun startAnthropicBlock(
         "text" -> block.string("text")?.toTextEvent()
         "tool_use" -> {
             // Stream starts with empty input {}; accumulate input_json_delta until stop.
-            blocks[index] = AnthropicBlockAccumulator(
+            val acc = AnthropicBlockAccumulator(
                 id = block.string("id") ?: "anthropic-tool-call",
                 name = block.string("name") ?: "unknown_tool",
                 input = StringBuilder(block["input"]?.toString()?.takeIf { it != "{}" } ?: ""),
                 kind = AnthropicBlockKind.CLIENT_TOOL,
             )
-            null
+            blocks[index] = acc
+            ModelEvent.ToolCallDelta(acc.id, acc.name, acc.input.toString())
         }
         "server_tool_use" -> {
             // Same streaming shape as tool_use: input arrives via input_json_delta.
@@ -472,6 +507,7 @@ private fun startAnthropicBlock(
     }
 }
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 private fun appendAnthropicDelta(
     item: JsonObject,
     blocks: MutableMap<Int, AnthropicBlockAccumulator>,
@@ -486,8 +522,14 @@ private fun appendAnthropicDelta(
         }
         "text_delta" -> if (index in textBlocks) null else delta.string("text")?.toTextDelta()
         "input_json_delta" -> {
-            blocks[index]?.input?.append(delta.string("partial_json") ?: "")
-            null
+            val partial = delta.string("partial_json").orEmpty()
+            val acc = blocks[index] ?: return null
+            acc.input.append(partial)
+            if (acc.kind == AnthropicBlockKind.CLIENT_TOOL && partial.isNotEmpty()) {
+                ModelEvent.ToolCallDelta(acc.id, acc.name, partial)
+            } else {
+                null
+            }
         }
         else -> null
     }

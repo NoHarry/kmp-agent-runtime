@@ -11,6 +11,7 @@ import cc.noharry.agent.session.ToolPolicyEvaluator
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.CompletionImpact
 import cc.noharry.agent.spi.EffectiveToolExecutionPolicy
+import cc.noharry.agent.spi.OperationResolution
 import cc.noharry.agent.spi.RuntimeCommitStatus
 import cc.noharry.agent.spi.RuntimeEffectKind
 import cc.noharry.agent.spi.ToolCallContext
@@ -43,6 +44,8 @@ internal data class RegisteredTool(
     val executionPolicy: EffectiveToolExecutionPolicy,
 ) {
     val isActing: Boolean get() = effectKind != RuntimeEffectKind.READ_ONLY
+    val requiresDurabilityBarrier: Boolean get() = isActing || executionPolicy.flushBeforeCall
+    val parallelReadOnlySafe: Boolean get() = !isActing && executionPolicy.parallelReadOnlySafe && !executionPolicy.flushBeforeCall
     val isRequiredOnCall: Boolean get() = effectKind == RuntimeEffectKind.MUTATING && completionImpact == CompletionImpact.REQUIRED_ON_CALL
 }
 
@@ -82,6 +85,7 @@ internal sealed interface ToolExecutionOutcome {
         val commitStatus: RuntimeCommitStatus? = null,
         val proposeTurnCompletion: Boolean = false,
         val proposedCompletionText: String? = null,
+        val reconciledOperations: List<OperationResolution> = emptyList(),
     ) : ToolExecutionOutcome
 }
 
@@ -201,7 +205,23 @@ internal class ToolDispatcher(
         return evaluateApprovalPolicy(tool, toolUse, canonicalArgs, ctx, request)
     }
 
-    suspend fun execute(ready: ToolPreflight.Ready, request: ToolDispatchRequest, reconciler: OperationReconciler): ToolExecutionOutcome {
+    suspend fun execute(
+        ready: ToolPreflight.Ready,
+        request: ToolDispatchRequest,
+        reconciler: OperationReconciler,
+        onDispatched: (() -> Unit)? = null,
+    ): ToolExecutionOutcome = executeInternal(ready, request, reconciler, onDispatched)
+
+    /** Executes a parallel-safe read-only tool without touching shared mutable [OperationReconciler] state. */
+    suspend fun executeIsolated(ready: ToolPreflight.Ready, request: ToolDispatchRequest): ToolExecutionOutcome =
+        executeInternal(ready, request, reconciler = null, onDispatched = null)
+
+    private suspend fun executeInternal(
+        ready: ToolPreflight.Ready,
+        request: ToolDispatchRequest,
+        reconciler: OperationReconciler?,
+        onDispatched: (() -> Unit)?,
+    ): ToolExecutionOutcome {
         val remaining = request.deadlineEpochMillis?.let { it - nowMillis() }
         if (remaining != null && remaining <= 0L) {
             return ToolExecutionOutcome.BudgetExpiredBeforeDispatch(
@@ -209,12 +229,11 @@ internal class ToolDispatcher(
             )
         }
         val tool = ready.tool
-        if (tool.isRequiredOnCall) {
+        if (tool.isRequiredOnCall && reconciler != null) {
             reconciler.declareRequired(ready.operationId, tool.provider.providerId, tool.exposedName)
-            reconciler.recordDispatched(ready.operationId)
         }
         val callCtx = ToolCallContext(request.sessionId.value, request.spanId, request.turnId.value, ready.operationId, null, request.turnId)
-        return invokeProvider(tool, ready, callCtx, remaining, reconciler)
+        return invokeProvider(tool, ready, callCtx, remaining, reconciler, onDispatched)
     }
 
     suspend fun close() { limiter.close() }
@@ -230,7 +249,11 @@ internal class ToolDispatcher(
     ): ToolPreflight = when (
         val d = evaluator.evaluate(tool.exposedName, tool.effectKind, tool.executionPolicy.trustLevel, canonicalArgs, tool.provider.providerId)
     ) {
-        ToolPolicyDecision.Allow -> ToolPreflight.Ready(tool, canonicalArgs, operationId(request), approvedBy = null)
+        ToolPolicyDecision.Allow -> if (tool.effectKind == RuntimeEffectKind.READ_ONLY && tool.executionPolicy.requiresApproval) {
+            evaluateApprovalPolicy(tool, toolUse, canonicalArgs, ctx, request)
+        } else {
+            ToolPreflight.Ready(tool, canonicalArgs, operationId(request), approvedBy = null)
+        }
         is ToolPolicyDecision.Deny -> ToolPreflight.Rejected(d.code, errorJson(d.code, d.reason))
         is ToolPolicyDecision.Ask -> {
             val domain = d.domain ?: resolveApprovalDomain(tool.exposedName, canonicalArgs) ?: "tool:${tool.exposedName}"
@@ -279,13 +302,16 @@ internal class ToolDispatcher(
         ready: ToolPreflight.Ready,
         callCtx: ToolCallContext,
         remainingMillis: Long?,
-        reconciler: OperationReconciler,
+        reconciler: OperationReconciler?,
+        onDispatched: (() -> Unit)?,
     ): ToolExecutionOutcome {
         var dispatched = false
         return try {
             val runCall: suspend () -> ToolCallResult = {
                 limiter.withPermit(tool.provider) {
                     dispatched = true
+                    onDispatched?.invoke()
+                    if (tool.isRequiredOnCall && reconciler != null) reconciler.recordDispatched(ready.operationId)
                     tool.provider.callTool(tool.descriptor.name, ready.canonicalArgs, callCtx)
                 }
             }
@@ -297,7 +323,7 @@ internal class ToolDispatcher(
                     RuntimeErrorCode.MODEL_LOOP_TIMEOUT.wireCode, "Turn budget expired waiting for tool permit on '${tool.exposedName}'.",
                 )
             }
-            if (tool.isRequiredOnCall) reconciler.recordTimedOutAfterDispatch(ready.operationId, "TOOL_TIMEOUT")
+            if (tool.isRequiredOnCall && reconciler != null) reconciler.recordTimedOutAfterDispatch(ready.operationId, "TOOL_TIMEOUT")
             ToolExecutionOutcome.Completed(
                 errorJson("TOOL_TIMEOUT", "Tool '${tool.exposedName}' timed out after dispatch."),
                 ItemStatus.FAILED, "TOOL_TIMEOUT", RuntimeCommitStatus.UNKNOWN,
@@ -306,7 +332,7 @@ internal class ToolDispatcher(
             throw cancelled
         } catch (error: Throwable) {
             val commit = if (tool.isActing) RuntimeCommitStatus.UNKNOWN else RuntimeCommitStatus.NOT_COMMITTED
-            if (tool.isRequiredOnCall) reconciler.recordOutcome(ready.operationId, tool.provider.providerId, false, commit, "TOOL_EXCEPTION")
+            if (tool.isRequiredOnCall && reconciler != null) reconciler.recordOutcome(ready.operationId, tool.provider.providerId, false, commit, "TOOL_EXCEPTION")
             ToolExecutionOutcome.Completed(
                 errorJson("TOOL_EXCEPTION", error.message ?: error::class.simpleName ?: "Tool failed"),
                 ItemStatus.FAILED, "TOOL_EXCEPTION", commit,
@@ -318,11 +344,13 @@ internal class ToolDispatcher(
         tool: RegisteredTool,
         operationId: String,
         result: ToolCallResult,
-        reconciler: OperationReconciler,
+        reconciler: OperationReconciler?,
     ): ToolExecutionOutcome.Completed {
-        if (result.reconciledOperations.isNotEmpty()) reconciler.applyResolutions(tool.provider.providerId, result.reconciledOperations)
+        if (result.reconciledOperations.isNotEmpty() && reconciler != null) {
+            reconciler.applyResolutions(tool.provider.providerId, result.reconciledOperations)
+        }
         val commit = result.commitStatus ?: if (result.success) RuntimeCommitStatus.COMMITTED else RuntimeCommitStatus.NOT_COMMITTED
-        if (tool.isRequiredOnCall) {
+        if (tool.isRequiredOnCall && reconciler != null) {
             reconciler.recordOutcome(operationId, tool.provider.providerId, result.success, commit, if (result.success) null else "TOOL_CALL_FAILED")
         }
         val proposeCompletion = result.success && result.proposeTurnCompletion &&
@@ -334,6 +362,7 @@ internal class ToolDispatcher(
             commitStatus = commit,
             proposeTurnCompletion = proposeCompletion,
             proposedCompletionText = if (proposeCompletion) result.proposedCompletionText else null,
+            reconciledOperations = if (reconciler == null) result.reconciledOperations else emptyList(),
         )
     }
 

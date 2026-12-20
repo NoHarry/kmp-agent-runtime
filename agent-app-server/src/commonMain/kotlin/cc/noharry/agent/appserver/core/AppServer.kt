@@ -28,6 +28,7 @@ import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.ConfigChangedNotification
 import cc.noharry.agent.appserver.protocol.ConfigSnapshotDto
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
+import cc.noharry.agent.appserver.protocol.QuestionAskedNotification
 import cc.noharry.agent.appserver.protocol.SandboxMode as ProtocolSandboxMode
 import cc.noharry.agent.appserver.protocol.ServerNotifications
 import cc.noharry.agent.appserver.protocol.SessionItemDto
@@ -53,6 +54,7 @@ import cc.noharry.agent.session.TurnExecutionBinding
 import cc.noharry.agent.session.TurnHandle
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.session.TurnLifecycleHook
+import cc.noharry.agent.session.TurnLifecycleOutcome
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.model.ModelRef
@@ -67,11 +69,14 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -133,11 +138,23 @@ class AppServer(val config: AppServerConfig) {
             childTurnId: TurnId,
             policy: AgentProfilePolicy,
         ): TurnExecutionBinding = captureSubagentChildBinding(parentSessionId, parentTurnId, childSessionId, childTurnId, policy)
+        override suspend fun askQuestion(
+            sessionId: SessionId,
+            turnId: TurnId,
+            text: String,
+            choices: List<String>,
+            timeoutMillis: Long?,
+        ): String? = this@AppServer.askQuestion(sessionId, turnId, text, choices, timeoutMillis)
     }
 
     internal val pluginKernel = PluginKernel(extensionRouter, pluginRuntimeBridge)
     internal val extensionBridge = HostExtensionBridge { connMutex.withLock { connections.values.toList() } }
-    internal val streamPump = DualChannelStreamPump(serverScope, extensionBridge) { connMutex.withLock { connections.values.toList() } }
+    internal val streamPump = DualChannelStreamPump(
+        scope = serverScope,
+        extensionBridge = extensionBridge,
+        connectionsProvider = { connMutex.withLock { connections.values.toList() } },
+        approvalProxyTargetsProvider = ::resolveApprovalProxyTargets,
+    )
     internal val envFactory = TurnEnvironmentFactory(
         configStore, modelResolver, pluginKernel, config.profilePolicy,
         config.toolProviders, config.providerTrustLevels, config.requiredProviderIds,
@@ -146,8 +163,24 @@ class AppServer(val config: AppServerConfig) {
         config.defaultMaxRounds, config.defaultMaxToolCallsPerTurn, config.defaultReasoningEffort,
     )
 
-    private val runtimeDeleteLifecycleHook = object : TurnLifecycleHook {
-        override suspend fun beforeDeleteSession(sessionId: SessionId) { allLifecycleHooks().forEach { it.beforeSessionDelete(sessionId) } }
+    private val runtimeLifecycleHook = object : TurnLifecycleHook {
+        override suspend fun onTurnAdmitted(sessionId: SessionId, handle: TurnHandle) {
+            val preHeadSeq = config.store.getSummary(sessionId)?.headSeq ?: 0L
+            streamPump.attachTurn(sessionId, handle, preHeadSeq, ::findFreshTerminalSeq)
+        }
+        override suspend fun afterTurn(sessionId: SessionId, turnId: TurnId, outcome: TurnLifecycleOutcome) {
+            connMutex.withLock { turnConstraints.remove(sessionId to turnId) }
+            streamPump.cancelTurnApprovals(sessionId, turnId, "Turn finished")
+        }
+        override suspend fun beforeDeleteSession(sessionId: SessionId) {
+            interactionRouter.cancelSession(sessionId, "Session deleted")
+            streamPump.cancelSessionApprovals(sessionId, "Session deleted")
+            connMutex.withLock {
+                turnConstraints.keys.filter { it.first == sessionId }.forEach(turnConstraints::remove)
+                inheritedSubagentConstraints.remove(sessionId)
+            }
+            allLifecycleHooks().forEach { it.beforeSessionDelete(sessionId) }
+        }
     }
 
     internal val runtime: DefaultAgentRuntime = DefaultAgentRuntime(
@@ -160,7 +193,7 @@ class AppServer(val config: AppServerConfig) {
             maxToolCalls = config.defaultMaxToolCallsPerTurn ?: Int.MAX_VALUE,
             maxHistoryChars = config.maxHistoryChars ?: 120_000,
             completionHooks = emptyList(), contextContributors = emptyList(), compactionStrategy = null,
-            turnLifecycleHook = runtimeDeleteLifecycleHook, holderHint = config.serverName,
+            turnLifecycleHook = runtimeLifecycleHook, holderHint = config.serverName,
             dispatcher = config.dispatcher, nowMillis = config.nowMillis,
             maxSubagentDepth = config.maxSubagentDepth, maxConcurrentSubagents = config.maxConcurrentSubagents,
         ),
@@ -191,6 +224,50 @@ class AppServer(val config: AppServerConfig) {
 
     /** Re-attaches board observers and runs BC-2 crash recovery for a Swarm tree on `.flog`. */
     suspend fun recoverSwarmTree(treeId: TreeId) = swarmHost.recoverTree(treeId)
+
+    /**
+     * Prompts interactive subscribers for an answer via `question/asked` -> `question/answer`
+     * (falling back to parent/root subscribers for child sessions). Returns `null` if no interactive
+     * subscriber exists or if [timeoutMillis] expires before an answer arrives.
+     */
+    suspend fun askQuestion(
+        sessionId: SessionId,
+        turnId: TurnId,
+        text: String,
+        choices: List<String> = emptyList(),
+        timeoutMillis: Long? = null,
+    ): String? {
+        val questionId = "q-${randomHex32().take(12)}"
+        val expiresAt = timeoutMillis?.let { config.nowMillis() + it }
+        val (targets, deliverySessionId, notif, deferred) = connMutex.withLock {
+            val (resolvedTargets, deliveryId, proxied) = resolveInteractiveQuestionTargetsLocked(sessionId) ?: return null
+            val promptText = if (proxied) "[subagent: ${sessionId.value}] $text" else text
+            val n = QuestionAskedNotification(
+                deliveryId.value, turnId.value, questionId, promptText, choices,
+                async = false, expiresAtEpochMillis = expiresAt,
+            )
+            val targetIds = resolvedTargets.mapTo(linkedSetOf()) { it.connectionId }
+            val d = interactionRouter.registerQuestion(n, originSessionId = sessionId, targetConnectionIds = targetIds)
+            RegisteredQuestionDelivery(resolvedTargets, deliveryId, n, d)
+        }
+        return try {
+            val failed = targets.filterNot { conn -> conn.deliverDurable(ServerNotifications.QUESTION_ASKED, notif) }
+                .map { it.connectionId }
+            if (interactionRouter.failQuestionTargets(deliverySessionId, questionId, failed)) return null
+            if (timeoutMillis != null) withTimeoutOrNull(timeoutMillis) { deferred.await() } else deferred.await()
+        } catch (cancelled: CancellationException) {
+            if (currentCoroutineContext().isActive) null else throw cancelled
+        } finally {
+            withContext(NonCancellable) { interactionRouter.cancelQuestion(deliverySessionId, questionId, "Question closed") }
+        }
+    }
+
+    private data class RegisteredQuestionDelivery(
+        val targets: List<ServerConnectionSession>,
+        val deliverySessionId: SessionId,
+        val notification: QuestionAskedNotification,
+        val deferred: kotlinx.coroutines.CompletableDeferred<String>,
+    )
 
     suspend fun start() = startMutex.withLock {
         if (started) return@withLock
@@ -279,6 +356,7 @@ class AppServer(val config: AppServerConfig) {
         swarmHost.shutdown()
         withTimeoutOrNull(1_000L) { while (inFlightAdmissions.load() > 0) delay(5L) }
         interruptAllActiveTurns()
+        interactionRouter.cancelAll("Server shutting down")
         streamPump.shutdown()
         val (conns, activePeers) = connMutex.withLock {
             val c = connections.values.toList(); val p = peers.values.toList()
@@ -358,6 +436,8 @@ class AppServer(val config: AppServerConfig) {
             val active = connMutex.withLock { activeHandles[sessionId]?.toList().orEmpty() }
             active.forEach { runCatching { it.interrupt() } }
             active.forEach { runCatching { it.await() } }
+            interactionRouter.cancelSession(sessionId, "Session deleted")
+            streamPump.cancelSessionApprovals(sessionId, "Session deleted")
             connMutex.withLock {
                 turnConstraints.keys.filter { it.first == sessionId }.forEach(turnConstraints::remove)
                 inheritedSubagentConstraints.remove(sessionId)
@@ -381,8 +461,8 @@ class AppServer(val config: AppServerConfig) {
         val base = config.profilePolicy
         return ProfilePermissionPolicy(
             maxApprovalPolicy = PermissionIntersector.stricterApproval(base.maxApprovalPolicy, TurnEnvironmentFactory.toApprovalPolicy(snap.approvalMode)),
-            shellEnabled = base.shellEnabled && snap.shellEnabled,
-            fileEditEnabled = base.fileEditEnabled && snap.fileEditEnabled,
+            shellEnabled = base.shellEnabled && snap.shellEnabled && !snap.planMode,
+            fileEditEnabled = base.fileEditEnabled && snap.fileEditEnabled && !snap.planMode,
             sandboxMode = PermissionIntersector.stricterSandbox(base.sandboxMode, TurnEnvironmentFactory.toSandboxMode(snap.sandboxMode)),
             workspaceRoot = base.workspaceRoot, trustedPluginPublishers = base.trustedPluginPublishers, allowUnsignedPackages = base.allowUnsignedPackages,
         )
@@ -465,6 +545,11 @@ class AppServer(val config: AppServerConfig) {
         }
         val childCeiling = PermissionIntersector.intersectSubagentCeiling(parent?.ceiling)
         val parentTurn = parent?.turnPolicy
+        val canProxyApproval = if (parent != null) {
+            (parent.ceiling.interactive && parent.turnPolicy.interactive) || parent.turnPolicy.parentProxiedApproval
+        } else {
+            hasInteractiveSubscriberForSessionOrTree(parentSessionId)
+        }
         val mergedApproval = intersectOptionalApproval(parentTurn?.approvalPolicy, policy.approvalPolicy)
         val presetAllow = presetPolicy?.allowedTools?.takeIf { it.isNotEmpty() }
         val childTurnPolicy = TurnPermissionPolicy(
@@ -478,6 +563,7 @@ class AppServer(val config: AppServerConfig) {
             deniedTools = PermissionIntersector.unionToolDenyLists(parentTurn?.deniedTools.orEmpty(), presetPolicy?.deniedTools.orEmpty()),
             allowedProviderIds = parentTurn?.allowedProviderIds,
             deniedProviderIds = parentTurn?.deniedProviderIds.orEmpty(),
+            parentProxiedApproval = canProxyApproval,
         )
         val childDeadline = parent?.deadlineEpochMillis
         val childConstraints = SubagentConstraints(childCeiling, childTurnPolicy, childDeadline)
@@ -492,6 +578,42 @@ class AppServer(val config: AppServerConfig) {
             deadlineEpochMillis = childDeadline,
             sessionModel = model,
         ).binding
+    }
+
+    private suspend fun resolveInteractiveQuestionTargetsLocked(
+        sessionId: SessionId,
+    ): Triple<List<ServerConnectionSession>, SessionId, Boolean>? {
+        val conns = connections.values.toList()
+        val direct = conns.filter { it.isInteractiveSubscriber(sessionId) }
+        if (direct.isNotEmpty()) return Triple(direct, sessionId, false)
+        for (ancestor in resolveApprovalProxyTargets(sessionId)) {
+            val matches = conns.filter { it.isInteractiveSubscriber(ancestor) }
+            if (matches.isNotEmpty()) return Triple(matches, ancestor, true)
+        }
+        return null
+    }
+
+    internal suspend fun resolveApprovalProxyTargets(sessionId: SessionId): List<SessionId> {
+        val rec = config.store.getSummary(sessionId, includeDeleted = true) ?: return emptyList()
+        if (rec.parentSessionId == null && rec.treeId.value == sessionId.value) return emptyList()
+        val targets = LinkedHashSet<SessionId>()
+        var cursor = rec.parentSessionId
+        var hops = 0
+        while (cursor != null && hops < 8) {
+            if (cursor != sessionId) targets += cursor
+            val parentRec = config.store.getSummary(cursor, includeDeleted = true) ?: break
+            cursor = parentRec.parentSessionId
+            hops++
+        }
+        val rootId = SessionId(rec.treeId.value)
+        if (rootId != sessionId) targets += rootId
+        return targets.toList()
+    }
+
+    private suspend fun hasInteractiveSubscriberForSessionOrTree(sessionId: SessionId): Boolean {
+        val conns = activeConnectionsSnapshot()
+        if (conns.any { it.isInteractiveSubscriber(sessionId) }) return true
+        return resolveApprovalProxyTargets(sessionId).any { ancestor -> conns.any { it.isInteractiveSubscriber(ancestor) } }
     }
 
     private fun intersectOptionalBool(a: Boolean?, b: Boolean?): Boolean? = when {
@@ -526,8 +648,10 @@ class AppServer(val config: AppServerConfig) {
             ?: MetricsExportV1.exportSessionJson(config.store, treeId, sessionId)
 
     private suspend fun detach(connectionId: String) {
-        streamPump.removeConnection(connectionId)
         val conn = connMutex.withLock { peers.remove(connectionId); connections.remove(connectionId) }
+        streamPump.removeConnection(connectionId)
+        streamPump.onConnectionDisconnected(connectionId)
+        interactionRouter.onConnectionDisconnected(connectionId)
         conn?.close()
     }
 
@@ -547,6 +671,7 @@ class AppServer(val config: AppServerConfig) {
             1L, unit, approvalMode = initialApprovalMode, sandboxMode = sandboxMode,
             shellEnabled = p.shellEnabled, fileEditEnabled = p.fileEditEnabled,
             reasoningEffort = ProfileConfigStore.normalizeReasoningEffort(config.defaultReasoningEffort),
+            planMode = config.initialPlanMode,
         )
         val port: ConfigFilePort = if (config.configFileReader != null && config.configFileWriter != null) {
             object : ConfigFilePort {

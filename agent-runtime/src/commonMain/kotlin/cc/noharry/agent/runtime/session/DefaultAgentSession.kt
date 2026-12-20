@@ -16,7 +16,6 @@ import cc.noharry.agent.store.TreeId
 import kotlinx.coroutines.flow.Flow
 
 /** Functional hook bridging [DefaultAgentSession.startTurn] to Part 2's `TurnEngine`. */
-@ExperimentalAgentRuntimeApi
 internal fun interface SessionTurnStarter {
     suspend fun startTurn(
         sessionId: SessionId,

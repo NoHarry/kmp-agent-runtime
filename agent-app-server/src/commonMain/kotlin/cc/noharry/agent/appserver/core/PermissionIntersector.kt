@@ -50,6 +50,7 @@ data class TurnPermissionPolicy(
     val deniedTools: Set<String> = emptySet(),
     val allowedProviderIds: Set<String>? = null,
     val deniedProviderIds: Set<String> = emptySet(),
+    val parentProxiedApproval: Boolean = false,
 )
 
 /** Layer 5 (Tool) invocation metadata evaluated against the combined `L1 ∩ L2 ∩ L3 ∩ L4` policy. */
@@ -71,6 +72,7 @@ data class EffectivePermissionPolicy(
     val deniedTools: Set<String> = emptySet(),
     val allowedProviderIds: Set<String>? = null,
     val deniedProviderIds: Set<String> = emptySet(),
+    val parentProxiedApproval: Boolean = false,
 )
 
 /** Deterministic fail-closed decision for one Layer 5 tool execution. */
@@ -180,6 +182,7 @@ object PermissionIntersector {
         turn.approvalPolicy?.let { approval = stricterApproval(approval, it) }
 
         val interactive = connection.interactive && turn.interactive && !turn.isSubagent
+        val parentProxiedApproval = turn.isSubagent && turn.parentProxiedApproval
         val shell = profile.shellEnabled && connection.shellEnabled && (session.shellEnabled ?: true) && (turn.shellEnabled ?: true)
         val fileEdit = profile.fileEditEnabled && connection.fileEditEnabled && (session.fileEditEnabled ?: true) && (turn.fileEditEnabled ?: true)
         val sandbox = stricterSandbox(profile.sandboxMode, connection.sandboxMode)
@@ -202,6 +205,7 @@ object PermissionIntersector {
             deniedTools = deniedTools,
             allowedProviderIds = allowedProviderIds,
             deniedProviderIds = deniedProviderIds,
+            parentProxiedApproval = parentProxiedApproval,
         )
     }
 
@@ -219,6 +223,9 @@ object PermissionIntersector {
         }
         if (tool.askBeforeAction) return requireInteractiveOrDeny(effective, alwaysAsk = true, reason = "Tool '${tool.toolName}' requires explicit confirmation before acting.")
         if (tool.effectKind == RuntimeEffectKind.READ_ONLY && !tool.untrustedPackage) return ToolPermissionDecision.Allow
+        if (!tool.untrustedPackage && tool.trustedAutoApprove) {
+            return ToolPermissionDecision.Allow
+        }
         if (tool.untrustedPackage && tool.trustedAutoApprove && effective.approvalPolicy == ApprovalPolicy.APPROVE_ALL) {
             return ToolPermissionDecision.Allow
         }
@@ -250,7 +257,7 @@ object PermissionIntersector {
     }
 
     private fun requireInteractiveOrDeny(effective: EffectivePermissionPolicy, alwaysAsk: Boolean, reason: String): ToolPermissionDecision =
-        if (effective.interactive) ToolPermissionDecision.RequireApproval(alwaysAsk, reason)
+        if (effective.interactive || effective.parentProxiedApproval) ToolPermissionDecision.RequireApproval(alwaysAsk, reason)
         else ToolPermissionDecision.Deny(CODE_INTERACTION_UNAVAILABLE, "$reason (interactive prompts unavailable)")
 
     private fun normalizePattern(raw: String): String? = raw.trim().lowercase().takeIf { it.isNotEmpty() }

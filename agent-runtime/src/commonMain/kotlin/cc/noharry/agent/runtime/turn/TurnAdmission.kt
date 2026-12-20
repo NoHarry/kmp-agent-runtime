@@ -230,12 +230,10 @@ internal object TurnAdmission {
         requested: ApprovalPolicy?,
         sessionPolicy: ApprovalPolicy?,
         defaultPolicy: ApprovalPolicy,
-    ): ApprovalPolicy = when {
-        requested == null -> sessionPolicy ?: defaultPolicy
-        sessionPolicy == null -> requested
-        approvalStrictness(sessionPolicy) <= approvalStrictness(requested) -> sessionPolicy
-        else -> requested
-    }
+        bindingPolicy: ApprovalPolicy? = null,
+    ): ApprovalPolicy = listOfNotNull(requested, sessionPolicy, bindingPolicy)
+        .minByOrNull(::approvalStrictness)
+        ?: defaultPolicy
 
     private fun approvalStrictness(policy: ApprovalPolicy): Int = when (policy) {
         ApprovalPolicy.DENY_ALL -> 0

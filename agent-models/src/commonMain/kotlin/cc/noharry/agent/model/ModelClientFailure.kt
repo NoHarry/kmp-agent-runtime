@@ -12,7 +12,7 @@ internal fun providerHttpFailure(
     val preview = body.providerErrorPreview()
     val detail = preview.takeIf { it.isNotBlank() }?.let { " Response: $it" }.orEmpty()
     return ModelClientException(
-        code = providerHttpErrorCode(statusCode),
+        code = providerHttpErrorCode(statusCode, preview),
         recoverable = providerHttpRecoverable(statusCode),
         message = "$provider provider HTTP $statusCode.$detail",
     )
@@ -71,13 +71,21 @@ private fun providerCredentialFailure(
         cause = cause,
     )
 
-private fun providerHttpErrorCode(statusCode: Int): RuntimeErrorCode =
-    when (statusCode) {
-        401, 403 -> RuntimeErrorCode.PROVIDER_AUTH_FAILED
-        429 -> RuntimeErrorCode.PROVIDER_RATE_LIMITED
-        in 500..599 -> RuntimeErrorCode.PROVIDER_SERVER_ERROR
+private fun providerHttpErrorCode(statusCode: Int, detail: String = ""): RuntimeErrorCode =
+    when {
+        statusCode in setOf(400, 413, 422) && isContextWindowExceededDetail(detail) ->
+            RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED
+        statusCode == 401 || statusCode == 403 -> RuntimeErrorCode.PROVIDER_AUTH_FAILED
+        statusCode == 429 -> RuntimeErrorCode.PROVIDER_RATE_LIMITED
+        statusCode in 500..599 -> RuntimeErrorCode.PROVIDER_SERVER_ERROR
         else -> RuntimeErrorCode.PROVIDER_HTTP_ERROR
     }
+
+internal fun isContextWindowExceededDetail(detail: String): Boolean {
+    if (detail.isBlank()) return false
+    val lower = detail.lowercase()
+    return CONTEXT_OVERFLOW_MARKERS.any { it in lower }
+}
 
 private fun providerHttpRecoverable(statusCode: Int): Boolean =
     when (statusCode) {
@@ -116,3 +124,16 @@ private const val PROVIDER_ERROR_TRUNCATION = "..."
 private val SECRET_TOKEN = Regex("""sk-[A-Za-z0-9_-]{8,}""")
 private val BEARER_TOKEN = Regex("""(bearer\s+)[A-Za-z0-9._~+/=-]+""", RegexOption.IGNORE_CASE)
 private val API_KEY_FIELD = Regex("""("(?:api[_-]?key|token|secret)"\s*:\s*")([^"]+)(")""", RegexOption.IGNORE_CASE)
+private val CONTEXT_OVERFLOW_MARKERS = listOf(
+    "context_length_exceeded",
+    "maximum context length",
+    "context length exceeded",
+    "context window exceeded",
+    "exceeds the context window",
+    "prompt is too long",
+    "input is too long",
+    "too many tokens",
+    "exceeds the maximum number of tokens",
+    "maximum token limit",
+    "token count exceeds",
+)

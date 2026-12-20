@@ -73,7 +73,7 @@ class SwarmToolProvider(
     ): ToolCallResult = when (toolName) {
         TOOL_SWARM_ADD -> handleSwarmAdd(treeId, caller, ctx, args)
         TOOL_SWARM_STATUS -> handleSwarmStatus(treeId)
-        TOOL_SWARM_CLOSE -> handleSwarmClose(treeId, args)
+        TOOL_SWARM_CLOSE -> handleSwarmClose(treeId, caller, args)
         TOOL_POST_MESSAGE -> handlePostMessage(treeId, caller, args)
         TOOL_READ_BOARD -> handleReadBoard(treeId, caller, args)
         TOOL_SWARM_WAIT -> handleSwarmWait(treeId, caller, ctx, args)
@@ -131,9 +131,21 @@ class SwarmToolProvider(
         return ToolCallResult(true, payload)
     }
 
-    private suspend fun handleSwarmClose(treeId: TreeId, args: JsonObject): ToolCallResult {
+    private suspend fun handleSwarmClose(treeId: TreeId, caller: SessionId, args: JsonObject): ToolCallResult {
         val target = args.str("name") ?: args.str("member_id") ?: return fail("MISSING_TARGET", "'name' is required.")
-        val closed = coordinator.closeMember(treeId, target, args.str("reason") ?: "closed")
+        val snap = coordinator.board.snapshot(treeId)
+        val member = snap.activeMemberByName(target) ?: snap.members[target]
+            ?: return fail("MEMBER_NOT_FOUND", "Swarm member '$target' not found.")
+        val callerRec = store.getSummary(SessionId(member.sessionId), includeDeleted = true)
+        val isCoordinator = caller.value == treeId.value
+        val isCreator = callerRec?.parentSessionId == caller
+        if (!isCoordinator && !isCreator) {
+            return fail(
+                "UNAUTHORIZED_CLOSE",
+                "Only the coordinator or spawning parent session may close swarm member '${member.name}'.",
+            )
+        }
+        val closed = coordinator.closeMember(treeId, member.memberId, args.str("reason") ?: "closed")
         return if (closed) {
             ToolCallResult(true, buildJsonObject { put("ok", true); put("closed", target) }.toString())
         } else {
@@ -182,6 +194,9 @@ class SwarmToolProvider(
         treeId: TreeId, caller: SessionId, ctx: ToolCallContext, args: JsonObject,
     ): ToolCallResult {
         val sinceSeq = args.long("since_seq") ?: args.long("since")
+        if (coordinator.board.snapshot(treeId).memberBySessionId(caller.value) == null && caller.value == treeId.value) {
+            return handleCoordinatorWait(treeId, sinceSeq, args.int("timeout_seconds"))
+        }
         val mentionsOnly = args.bool("mentions_only") ?: coordinator.config.defaultMentionsOnly
         val turnId = ctx.turnId ?: ctx.requestId.takeIf(String::isNotBlank)?.let(::TurnId)
         val parked = coordinator.parkMember(treeId, caller, sinceSeq, mentionsOnly, turnId)
@@ -196,6 +211,25 @@ class SwarmToolProvider(
             proposeTurnCompletion = true,
             proposedCompletionText = "Parked on swarm board at seq #${parked.parkedSinceSeq} (generation=${parked.generation}).",
         )
+    }
+
+    private suspend fun handleCoordinatorWait(treeId: TreeId, sinceSeq: Long?, timeoutSeconds: Int?): ToolCallResult {
+        val timeoutMs = timeoutSeconds?.toLong()?.times(1_000L) ?: DEFAULT_COORDINATOR_WAIT_MS
+        val res = awaitCoordinatorSwarmUpdate(coordinator, treeId, sinceSeq, timeoutMs)
+        val json = buildJsonObject {
+            put("ok", true); put("role", "coordinator"); put("head_seq", res.headSeq)
+            put("timed_out", res.timedOut); put("active_running", res.activeRunningCount); put("parked", res.parkedCount)
+            put("messages", buildJsonArray {
+                res.messages.forEach { m ->
+                    add(buildJsonObject {
+                        put("seq", m.seq); put("from", m.fromName); put("from_member_id", m.fromMemberId)
+                        put("broadcast_all", m.broadcastAll); m.directedTo?.let { put("directed_to", it) }
+                        put("text", m.body)
+                    })
+                }
+            })
+        }.toString()
+        return ToolCallResult(success = true, resultJson = json)
     }
 
     private suspend fun handleTaskCreate(treeId: TreeId, caller: SessionId, args: JsonObject): ToolCallResult {
@@ -255,13 +289,18 @@ class SwarmToolProvider(
         const val TOOL_TASK_CLAIM = "board_task_claim"
         const val TOOL_TASK_UPDATE = "board_task_update"
 
+        /** First-party non-destructive Swarm board collaboration tools allowed without interactive approval under ASK. */
+        val INTERNAL_COORDINATION_TOOLS: Set<String> = setOf(
+            TOOL_POST_MESSAGE, TOOL_TASK_CREATE, TOOL_TASK_CLAIM, TOOL_TASK_UPDATE,
+        )
+
         private val DESCRIPTORS: List<ToolDescriptor> = listOf(
-            ToolDescriptor(TOOL_SWARM_ADD, "Add a persistent member to the swarm roster.", """{"type":"object","properties":{"name":{"type":"string"},"preset":{"type":"string","enum":["explorer","worker","verifier"]},"brief":{"type":"string"},"workspace":{"type":"string"}},"required":["name","brief"]}""", effectKind = "MUTATING"),
-            ToolDescriptor(TOOL_SWARM_STATUS, "Read the swarm roster, member states, and stall status.", """{"type":"object","properties":{}}""", effectKind = "READ_ONLY"),
-            ToolDescriptor(TOOL_SWARM_CLOSE, "Close a swarm member permanently.", """{"type":"object","properties":{"name":{"type":"string"},"reason":{"type":"string"}},"required":["name"]}""", effectKind = "MUTATING"),
-            ToolDescriptor(TOOL_POST_MESSAGE, "Post a message to the shared swarm board (supports @name and @all).", """{"type":"object","properties":{"text":{"type":"string"},"directed_to":{"type":"string"}},"required":["text"]}""", effectKind = "MUTATING"),
-            ToolDescriptor(TOOL_READ_BOARD, "Read visible messages from the shared swarm board.", """{"type":"object","properties":{"since":{"type":"integer"},"seqs":{"type":"array","items":{"type":"integer"}},"limit":{"type":"integer"}}}""", effectKind = "READ_ONLY"),
-            ToolDescriptor(TOOL_SWARM_WAIT, "Park this swarm member until a matching board message arrives.", """{"type":"object","properties":{"since_seq":{"type":"integer"},"mentions_only":{"type":"boolean"}}}""", effectKind = "READ_ONLY"),
+            ToolDescriptor(TOOL_SWARM_ADD, "Spawn a persistent specialist member onto the shared swarm board (for /swarm or multi-agent collaboration). Assign clear non-overlapping ownership in brief and call multiple times in one turn to work in parallel. Presets: worker (read/write/shell, shares parent tool prefix for high cache hit), explorer (read-only), verifier (read + verification).", """{"type":"object","properties":{"name":{"type":"string"},"preset":{"type":"string","enum":["explorer","worker","verifier"]},"brief":{"type":"string"},"workspace":{"type":"string"}},"required":["name","brief"]}""", effectKind = "MUTATING"),
+            ToolDescriptor(TOOL_SWARM_STATUS, "Read the swarm roster, member states, head_seq, and stall status.", """{"type":"object","properties":{}}""", effectKind = "READ_ONLY"),
+            ToolDescriptor(TOOL_SWARM_CLOSE, "Permanently close a finished swarm member to free resources and stop further wakeups.", """{"type":"object","properties":{"name":{"type":"string"},"reason":{"type":"string"}},"required":["name"]}""", effectKind = "MUTATING"),
+            ToolDescriptor(TOOL_POST_MESSAGE, "Post a message to the shared swarm board (supports @name and @all). Omit directed_to for normal public reports and mention @coordinator so the coordinator receives it.", """{"type":"object","properties":{"text":{"type":"string"},"directed_to":{"type":"string"}},"required":["text"]}""", effectKind = "MUTATING"),
+            ToolDescriptor(TOOL_READ_BOARD, "Read visible messages from the shared swarm board (pass since=<last_seq> for incremental reads).", """{"type":"object","properties":{"since":{"type":"integer"},"seqs":{"type":"array","items":{"type":"integer"}},"limit":{"type":"integer"}}}""", effectKind = "READ_ONLY"),
+            ToolDescriptor(TOOL_SWARM_WAIT, "Wait for swarm board updates. For the coordinator (root session), blocks cleanly without shell sleep until workers post new messages (seq > since_seq) or finish. For swarm members, parks at zero tokens until woken by a matching @mention.", """{"type":"object","properties":{"since_seq":{"type":"integer"},"mentions_only":{"type":"boolean"},"timeout_seconds":{"type":"integer"}}}""", effectKind = "READ_ONLY"),
             ToolDescriptor(TOOL_TASK_CREATE, "Create a shared task on the swarm board.", """{"type":"object","properties":{"task_id":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"}},"required":["task_id","title"]}""", effectKind = "MUTATING"),
             ToolDescriptor(TOOL_TASK_CLAIM, "Atomically claim an open task on the swarm board.", """{"type":"object","properties":{"task_id":{"type":"string"},"expected_version":{"type":"integer"}},"required":["task_id"]}""", effectKind = "MUTATING"),
             ToolDescriptor(TOOL_TASK_UPDATE, "Update status or notes on a board task.", """{"type":"object","properties":{"task_id":{"type":"string"},"expected_version":{"type":"integer"},"status":{"type":"string"},"notes":{"type":"string"},"clear_assignee":{"type":"boolean"}},"required":["task_id","expected_version"]}""", effectKind = "MUTATING"),

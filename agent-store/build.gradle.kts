@@ -21,6 +21,9 @@ kotlin {
         compileSdk = ANDROID_COMPILE_SDK
         minSdk = ANDROID_MIN_SDK
         withHostTest {}
+        withDeviceTest {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        }
     }
     iosArm64()
     iosSimulatorArm64()
@@ -47,6 +50,12 @@ kotlin {
         }
         getByName("androidHostTest").dependencies {
             implementation("junit:junit:4.13.2")
+        }
+        getByName("androidDeviceTest").dependencies {
+            implementation("androidx.test:runner:1.5.2")
+            implementation("androidx.test.ext:junit:1.1.5")
+            implementation("androidx.test:core:1.5.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$COROUTINES_VERSION")
         }
     }
 }

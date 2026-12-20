@@ -53,6 +53,7 @@ internal class ActiveTurn(
     val committedSteers: Channel<QueuedSteer>,
     val interruptSignal: CompletableDeferred<String>,
     val doneSignal: CompletableDeferred<Unit>,
+    val admissionReady: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
 internal class QueuedTurn(
@@ -64,7 +65,9 @@ internal class QueuedTurn(
     val binding: TurnExecutionBinding?,
     val active: ActiveTurn,
     val plan: PersistedAdmissionPlan.Admit,
-)
+) {
+    val admissionReady: CompletableDeferred<Boolean> get() = active.admissionReady
+}
 
 internal class SessionTurnQueue(
     val treeId: TreeId,
@@ -135,7 +138,8 @@ internal object TurnQueueHelpers {
     }
 
     suspend fun enqueueSteer(active: ActiveTurn, input: TurnInput, options: SessionSteerOptions): SteerResult {
-        if (active.doneSignal.isCompleted) return SteerResult.NOT_RUNNING
+        if (active.doneSignal.isCompleted || !active.admissionReady.isCompleted) return SteerResult.NOT_RUNNING
+        if (!active.admissionReady.await()) return SteerResult.NOT_RUNNING
         val text = input.parts.filterIsInstance<InputPart.Text>().joinToString("\n") { it.text }.trim()
         if (text.isBlank()) return SteerResult.EMPTY_INPUT
         val reqId = options.requestId ?: "steer-${randomHex8()}"
@@ -153,15 +157,16 @@ internal object TurnQueueHelpers {
         }
     }
 
-    suspend fun cancelQueuedTurn(queued: QueuedTurn, reason: String) = withContext(NonCancellable) {
+    suspend fun cancelQueuedTurn(queued: QueuedTurn, reason: String, code: String = "INTERRUPTED") = withContext(NonCancellable) {
         rejectRemainingSteers(queued.active)
         queued.active.committedSteers.close()
         queued.pin.release()
-        val err = TurnError("INTERRUPTED", reason, recoverable = true)
+        val err = TurnError(code, reason, recoverable = true)
         val result = TurnResult(queued.active.turnId, TurnStatus.INTERRUPTED, "", emptyList(), error = err)
         queued.active.handle.publish(TurnEvent.TurnCompleted(result))
         queued.active.handle.complete(result)
         queued.active.doneSignal.complete(Unit)
+        queued.admissionReady.complete(false)
     }
 
     fun launchSteerCommitter(
@@ -273,9 +278,14 @@ internal object TurnQueueHelpers {
         coordinator: TreeCoordinator,
         emitBoth: suspend (SessionId, DefaultTurnHandle, TurnEvent) -> Unit,
     ) {
-        val err = TurnError("TURN_INTERNAL_ERROR", coordinator.redactor.redactHostView(error.message ?: error::class.simpleName ?: "Error"), false)
-        val result = TurnResult(turnId, TurnStatus.FAILED, "", emptyList(), error = err)
-        emitBoth(sessionId, handle, TurnEvent.TurnFailed(turnId, err))
+        val isCancelled = error is CancellationException
+        val code = if (isCancelled) "CANCELLED" else "TURN_INTERNAL_ERROR"
+        val defaultMsg = if (isCancelled) "Turn cancelled" else "Error"
+        val err = TurnError(code, coordinator.redactor.redactHostView(error.message ?: error::class.simpleName ?: defaultMsg), isCancelled)
+        val status = if (isCancelled) TurnStatus.INTERRUPTED else TurnStatus.FAILED
+        val result = TurnResult(turnId, status, "", emptyList(), error = err)
+        val ev = if (isCancelled) TurnEvent.TurnCompleted(result) else TurnEvent.TurnFailed(turnId, err)
+        emitBoth(sessionId, handle, ev)
         handle.complete(result)
     }
 

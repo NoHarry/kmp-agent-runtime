@@ -48,10 +48,10 @@ class SessionLogFormat4Tests(unittest.TestCase):
         self.database = self.root / "log.db"
         self.connection = sqlite3.connect(self.database)
         self.addCleanup(self.connection.close)
-        catalogue = (TOOLS.parent / "agent-runtime/log/log-catalog.txt").read_text()
+        catalogue = (TOOLS / "fixtures/format4-catalog.sql").read_text()
         for line in catalogue.splitlines():
-            if " CREATE TABLE " in line or " CREATE INDEX " in line:
-                self.connection.execute(line[line.index("CREATE "):])
+            if line.startswith("CREATE TABLE ") or line.startswith("CREATE INDEX "):
+                self.connection.execute(line)
         self.connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
         self.connection.execute("PRAGMA user_version=2")
         fixture = json.loads((TOOLS / "fixtures/session-log-v3.json").read_text())

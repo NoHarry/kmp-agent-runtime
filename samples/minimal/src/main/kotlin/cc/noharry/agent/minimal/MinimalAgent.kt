@@ -1,5 +1,3 @@
-@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
-
 package cc.noharry.agent.minimal
 
 import cc.noharry.agent.AgentRuntime

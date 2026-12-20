@@ -14,6 +14,7 @@ import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.session.SessionDirectory
 import cc.noharry.agent.runtime.session.SessionEventCodec
 import cc.noharry.agent.runtime.session.SessionTurnStarter
+import cc.noharry.agent.runtime.session.TreeCommitHelpers
 import cc.noharry.agent.runtime.session.TreeCommitRequest
 import cc.noharry.agent.runtime.session.TreeCoordinator
 import cc.noharry.agent.runtime.session.TreePin
@@ -39,12 +40,15 @@ import cc.noharry.agent.session.TurnLifecycleHook
 import cc.noharry.agent.session.TurnLifecycleOutcome
 import cc.noharry.agent.session.TurnResult
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
+import cc.noharry.agent.spi.RuntimeCommitStatus
 import cc.noharry.agent.spi.ToolExecutionTrustLevel
 import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.reliability.RuntimeCompletionOutcome
 import cc.noharry.agent.spi.reliability.RuntimeErrorCode
 import cc.noharry.agent.store.CommitResult
 import cc.noharry.agent.store.DurabilityMode
 import cc.noharry.agent.store.OperationId
+import cc.noharry.agent.store.PendingEvent
 import cc.noharry.agent.store.StreamId
 import cc.noharry.agent.store.SummaryPatch
 import cc.noharry.agent.store.TreeId
@@ -161,9 +165,51 @@ internal class TurnEngine(
             is QueueAdmissionOutcome.Reused -> { withContext(NonCancellable) { pin.release() }; outcome.handle }
             is QueueAdmissionOutcome.Enqueued -> {
                 outcome.superseded.forEach { TurnQueueHelpers.cancelQueuedTurn(it, "Superseded by newer turn") }
-                if (outcome.startImmediately) scope.launch { runSessionQueue(sessionId, outcome.queued) }
-                outcome.queued.active.handle
+                val handle = outcome.queued.active.handle
+                try {
+                    notifyTurnAdmitted(sessionId, handle, binding?.turnLifecycleHook)
+                } catch (cancelled: CancellationException) {
+                    withContext(NonCancellable) { rollbackUnstartedAdmittedTurn(sessionId, outcome.queued, outcome.startImmediately) }
+                    throw cancelled
+                }
+                val admitted = outcome.queued.admissionReady.complete(true)
+                if (admitted && outcome.startImmediately) scope.launch { runSessionQueue(sessionId, outcome.queued) }
+                handle
             }
+        }
+    }
+
+    private suspend fun rollbackUnstartedAdmittedTurn(sessionId: SessionId, queued: QueuedTurn, startImmediately: Boolean) {
+        val promoted = turnsMutex.withLock {
+            val q = queues[sessionId] ?: return@withLock null
+            if (startImmediately && q.running === queued.active) {
+                val next = q.waiting.removeFirstOrNull()
+                if (next != null) { q.running = next.active; next } else { q.running = null; queues.remove(sessionId); null }
+            } else {
+                q.waiting.removeAll { it === queued }
+                if (!q.isActive()) queues.remove(sessionId)
+                null
+            }
+        }
+        TurnQueueHelpers.cancelQueuedTurn(queued, "Turn admission cancelled", code = "CANCELLED")
+        if (promoted != null) scope.launch { runSessionQueue(sessionId, promoted) }
+    }
+
+    private suspend fun notifyTurnAdmitted(sessionId: SessionId, handle: TurnHandle, perTurnHook: TurnLifecycleHook?) {
+        safeOnTurnAdmitted(defaultLifecycleHook, sessionId, handle)
+        if (perTurnHook != null && perTurnHook !== defaultLifecycleHook) {
+            safeOnTurnAdmitted(perTurnHook, sessionId, handle)
+        }
+    }
+
+    private suspend fun safeOnTurnAdmitted(hook: TurnLifecycleHook?, sessionId: SessionId, handle: TurnHandle) {
+        if (hook == null) return
+        try {
+            hook.onTurnAdmitted(sessionId, handle)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            // Host admission hook failures must not prevent a queued turn from starting.
         }
     }
 
@@ -173,7 +219,9 @@ internal class TurnEngine(
     private suspend fun runSessionQueue(sessionId: SessionId, first: QueuedTurn) {
         var current: QueuedTurn? = first
         while (current != null) {
-            executeQueuedTurn(current)
+            if (current.admissionReady.await()) {
+                executeQueuedTurn(current)
+            }
             current = withContext(NonCancellable) {
                 turnsMutex.withLock {
                     val q = queues[sessionId] ?: return@withLock null
@@ -203,12 +251,20 @@ internal class TurnEngine(
     }
 
     private suspend fun executeTurn(queued: QueuedTurn): TurnResult {
-        val lifecycleHook = queued.binding?.turnLifecycleHook ?: defaultLifecycleHook
+        val perTurnHook = queued.binding?.turnLifecycleHook
+        val hooks = buildList {
+            defaultLifecycleHook?.let(::add)
+            if (perTurnHook != null && perTurnHook !== defaultLifecycleHook) add(perTurnHook)
+        }
         val interactive = queued.options.userReachable ?: true
         val turnId = queued.active.turnId
         var outcome = TurnLifecycleOutcome(TurnStatus.INTERRUPTED)
-        lifecycleHook?.beforeTurn(queued.sessionId, turnId, interactive)
+        val enteredHooks = mutableListOf<TurnLifecycleHook>()
         return try {
+            for (hook in hooks) {
+                hook.beforeTurn(queued.sessionId, turnId, interactive)
+                enteredHooks += hook
+            }
             runTurnBody(queued).also { outcome = TurnLifecycleOutcome(it.status, it.error, it.completion) }
         } catch (cancelled: CancellationException) {
             outcome = TurnLifecycleOutcome(TurnStatus.INTERRUPTED, TurnError("CANCELLED", coordinator.redactor.redactHostView(cancelled.message ?: "Turn cancelled"), true))
@@ -217,7 +273,7 @@ internal class TurnEngine(
             outcome = TurnLifecycleOutcome(TurnStatus.FAILED, TurnError("TURN_INTERNAL_ERROR", coordinator.redactor.redactHostView(t.message ?: t::class.simpleName ?: "Error"), false))
             throw t
         } finally {
-            withContext(NonCancellable) { runCatching { lifecycleHook?.afterTurn(queued.sessionId, turnId, outcome) } }
+            withContext(NonCancellable) { enteredHooks.asReversed().forEach { runCatching { it.afterTurn(queued.sessionId, turnId, outcome) } } }
         }
     }
 
@@ -231,7 +287,12 @@ internal class TurnEngine(
         val deadline = TurnAdmission.resolveEffectiveDeadline(coordinator.nowMillis(), queued.binding, defaultBudget.wallClockTimeoutMillis)
         var state = TurnState(
             queued.sessionId, queued.treeId, queued.active.turnId, queued.plan.spanId,
-            approvalPolicy = TurnAdmission.resolveEffectiveApprovalPolicy(queued.options.approvalPolicy, genesis?.approvalPolicy, defaultApprovalPolicy),
+            approvalPolicy = TurnAdmission.resolveEffectiveApprovalPolicy(
+                queued.options.approvalPolicy,
+                genesis?.approvalPolicy,
+                defaultApprovalPolicy,
+                queued.binding?.approvalPolicy,
+            ),
             budget = budget, deadlineEpochMillis = deadline,
         )
         val exec = try {
@@ -248,9 +309,31 @@ internal class TurnEngine(
         return try {
             state = driveEffects(state, ArrayDeque(startDecision.effects), exec)
             TurnQueueHelpers.finalizeTurnResult(state, exec, directory, coordinator, ::emitBoth)
+        } catch (err: Throwable) {
+            withContext(NonCancellable) { persistAbnormalTurnClosure(state, err, exec) }
+            throw err
         } finally {
             withContext(NonCancellable) { TurnQueueHelpers.stopSteerCommitter(queued.active, steerCommitter) }
         }
+    }
+
+    private suspend fun persistAbnormalTurnClosure(state: TurnState, err: Throwable, exec: TurnExecCtx) {
+        val projected = runCatching { directory.project(state.sessionId) }.getOrNull() ?: return
+        if (projected.activeTurnId != state.turnId) return
+        val isCancelled = err is CancellationException
+        val code = if (isCancelled) "CANCELLED" else "TURN_INTERNAL_ERROR"
+        val fallback = if (isCancelled) "Turn cancelled" else "Error"
+        val msg = coordinator.redactor.redactHostView(err.message ?: err::class.simpleName ?: fallback)
+        for (open in projected.openToolCalls.values.filter { it.turnId == state.turnId }) {
+            val json = """{"ok":false,"code":"$code","message":"Turn terminated before tool settled."}"""
+            val commit = if (open.acting) RuntimeCommitStatus.UNKNOWN.name else RuntimeCommitStatus.NOT_COMMITTED.name
+            val ev = KernelEvent.ToolResult(state.turnId, open.callId, open.tool, json, ItemStatus.FAILED, code, commit, open.providerId, open.operationId)
+            runCatching { commitEvents(state, listOf(ev), DurabilityMode.NO_SYNC, exec) }
+        }
+        val status = if (isCancelled) TurnStatus.INTERRUPTED else TurnStatus.FAILED
+        val outcome = if (isCancelled) RuntimeCompletionOutcome.BLOCKED else RuntimeCompletionOutcome.FAILED
+        val finished = KernelEvent.TurnFinished(state.turnId, state.spanId, status, "", errorCode = code, errorMessage = msg, recoverable = isCancelled, outcome = outcome)
+        runCatching { commitEvents(state, listOf(finished), DurabilityMode.BARRIER_SYNC, exec) }
     }
 
     private suspend fun buildExecContext(queued: QueuedTurn, genesis: KernelEvent.SessionCreated?, deadlineEpochMillis: Long?): TurnExecCtx {
@@ -312,7 +395,7 @@ internal class TurnEngine(
             if (step.command !is TurnCommand.SteerQueued) state = drainCommittedSteers(state, effects, exec)
             notifyDeniedApprovalIfNeeded(state, step.command, exec)
             val d = applyAndCommit(state, step.command, exec)
-            step.postCommitEvent?.let { emitBoth(state.sessionId, exec.handle, it) }
+            step.postCommitEvents.forEach { emitBoth(state.sessionId, exec.handle, it) }
             state = d.nextState
             effects.addAll(d.effects)
         }
@@ -345,7 +428,19 @@ internal class TurnEngine(
 
     private suspend fun applyAndCommit(state: TurnState, cmd: TurnCommand, exec: TurnExecCtx): TurnDecision {
         val decision = TurnStateMachine.decide(state, cmd)
-        if (decision.eventsToCommit.isNotEmpty()) commitEvents(state, decision.eventsToCommit, decision.durability, exec)
+        if (decision.eventsToCommit.isNotEmpty()) {
+            val now = coordinator.nowMillis()
+            val stream = StreamId.forSession(state.sessionId)
+            val pending = decision.eventsToCommit.map { ev ->
+                SessionEventCodec.encode(stream, ev, state.turnId, state.spanId, now, coordinator.redactor)
+            }
+            val opId = OperationId("turn:${state.turnId.value}:${state.spanId}:${exec.nextOpSeq()}")
+            val (committed, endSeq) = commitPendingWithOpId(state, stream, pending, decision.durability, exec, opId, null, now)
+            if (committed) {
+                TreeCommitHelpers.extractSynthesizedToolTurnEvents(pending, endSeq, coordinator.redactor)
+                    .forEach { exec.handle.publish(it) }
+            }
+        }
         return decision
     }
 
@@ -363,10 +458,23 @@ internal class TurnEngine(
         val now = coordinator.nowMillis()
         val stream = StreamId.forSession(state.sessionId)
         val pending = events.map { ev -> SessionEventCodec.encode(stream, ev, state.turnId, state.spanId, now, coordinator.redactor) }
+        return commitPendingWithOpId(state, stream, pending, durability, exec, opId, inputDigest, now).second
+    }
+
+    private suspend fun commitPendingWithOpId(
+        state: TurnState,
+        stream: StreamId,
+        pending: List<PendingEvent>,
+        durability: DurabilityMode,
+        exec: TurnExecCtx,
+        opId: OperationId,
+        inputDigest: String?,
+        now: Long,
+    ): Pair<Boolean, Long> {
         val req = TreeCommitRequest(opId, inputDigest, durability, pending, summaryPatch = SummaryPatch(sessionId = state.sessionId, updatedAtEpochMillis = now), epoch = exec.pin.epoch)
         return when (val res = coordinator.commit(state.treeId, req)) {
-            is CommitResult.Committed -> res.assignedSeqs[stream] ?: 0L
-            is CommitResult.Duplicate -> res.receipt.assignedSeqs[stream] ?: 0L
+            is CommitResult.Committed -> true to (res.assignedSeqs[stream] ?: 0L)
+            is CommitResult.Duplicate -> false to (res.receipt.assignedSeqs[stream] ?: 0L)
             else -> throw IllegalStateException("Turn commit failed (${state.turnId.value}): $res")
         }
     }

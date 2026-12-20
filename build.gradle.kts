@@ -206,7 +206,7 @@ fun Project.configurePublishing(isBaseOnly: Boolean) {
         if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()
         pom {
             name.set(project.name)
-            description.set(project.description ?: "Android Agent Runtime: ${project.name}")
+            description.set(project.description ?: "KMP Agent Runtime: ${project.name}")
             url.set(providers.gradleProperty("POM_URL"))
             inceptionYear.set("2026")
             licenses {
@@ -224,8 +224,8 @@ fun Project.configurePublishing(isBaseOnly: Boolean) {
             }
             scm {
                 url.set(providers.gradleProperty("POM_URL"))
-                connection.set("scm:git:https://github.com/NoHarry/android-agent-runtime.git")
-                developerConnection.set("scm:git:ssh://git@github.com/NoHarry/android-agent-runtime.git")
+                connection.set("scm:git:https://github.com/NoHarry/kmp-agent-runtime.git")
+                developerConnection.set("scm:git:ssh://git@github.com/NoHarry/kmp-agent-runtime.git")
             }
         }
         if (isBaseOnly && pluginManager.hasPlugin("org.jetbrains.kotlin.multiplatform")) {

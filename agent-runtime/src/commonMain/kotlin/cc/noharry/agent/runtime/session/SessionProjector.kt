@@ -101,6 +101,10 @@ internal object SessionProjector {
             acc.headSeq = maxOf(acc.headSeq, stored.seq)
             foldEvent(acc, stored, SessionEventCodec.decode(stored), redactor)
         }
+        if (acc.deferredAfterTools.isNotEmpty()) {
+            acc.history += acc.deferredAfterTools
+            acc.deferredAfterTools.clear()
+        }
         val status = when {
             acc.openApprovals.isNotEmpty() -> SessionStatus.WAITING_FOR_APPROVAL
             acc.openQuestions.isNotEmpty() -> SessionStatus.WAITING_FOR_ANSWER
@@ -150,6 +154,7 @@ internal object SessionProjector {
         val openApprovals = linkedMapOf<String, OpenApprovalState>()
         val openQuestions = linkedMapOf<String, SessionItem.Question>()
         val history = mutableListOf<ModelMessage>()
+        val deferredAfterTools = mutableListOf<ModelMessage>()
         val usageByTurn = linkedMapOf<TurnId, Usage>()
         val terminalUsageTurns = hashSetOf<TurnId>()
         val undeliveredReports = linkedSetOf<String>()
@@ -181,7 +186,12 @@ internal object SessionProjector {
             }
             is KernelEvent.QuestionAnswered -> { acc.openQuestions.remove(e.questionId) }
             is KernelEvent.UsageRecorded -> recordUsage(acc, e.turnId, e.usage, e.isTerminal)
-            is KernelEvent.NoticeRecorded -> { acc.items += SessionItem.Notice(id, e.turnId, e.kind, redactor.redactHostView(e.message)) }
+            is KernelEvent.NoticeRecorded -> {
+                acc.items += SessionItem.Notice(id, e.turnId, e.kind, redactor.redactHostView(e.message))
+                e.modelPromptHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                    appendModelUserMessage(acc, ModelMessage(role = "user", content = redactor.redactModelPayload(hint)))
+                }
+            }
             is KernelEvent.TurnFinished -> foldTurnFinished(acc, id, e, redactor)
             is KernelEvent.TurnRepaired -> foldTurnRepaired(acc, e)
             is KernelEvent.SubagentStalled -> { acc.undeliveredReports += e.reportKey }
@@ -210,7 +220,7 @@ internal object SessionProjector {
             is KernelEvent.SteerReceived -> {
                 val shown = e.shown?.let(redactor::redactHostView)
                 acc.items += SessionItem.UserMessage(id, e.turnId, listOf(InputPart.Text(redactor.redactHostView(e.text))), steer = true, requestId = e.requestId, shown = shown)
-                acc.history += ModelMessage(role = "user", content = redactor.redactModelPayload(e.text))
+                appendModelUserMessage(acc, ModelMessage(role = "user", content = redactor.redactModelPayload(e.text)))
                 e.answering?.let { acc.openQuestions.remove(it) }
             }
             is KernelEvent.AssistantMessage -> {
@@ -226,7 +236,8 @@ internal object SessionProjector {
 
     private fun foldToolStarted(acc: Acc, stored: StoredEvent, id: ItemId, e: KernelEvent.ToolStarted, redactor: RecordRedactor) {
         val item = SessionItem.ToolCall(
-            id = id, turnId = e.turnId, tool = e.tool, source = e.source, server = e.server,
+            id = id, turnId = e.turnId, tool = redactor.redactHostView(e.tool), source = e.source,
+            server = e.server?.let(redactor::redactHostView),
             arguments = redactor.redactHostView(e.argumentsJson), status = ItemStatus.IN_PROGRESS, approvedBy = e.approvedBy,
         )
         acc.toolItemIndex[e.callId] = acc.items.size
@@ -246,6 +257,14 @@ internal object SessionProjector {
             if (cur != null) acc.items[idx] = cur.copy(output = redactor.redactHostView(e.output), status = e.status)
         }
         acc.history += ModelMessage(role = "tool", content = redactor.redactModelPayload(e.output), toolCallId = e.callId, toolName = e.tool)
+        if (acc.openTools.isEmpty() && acc.deferredAfterTools.isNotEmpty()) {
+            acc.history += acc.deferredAfterTools
+            acc.deferredAfterTools.clear()
+        }
+    }
+
+    private fun appendModelUserMessage(acc: Acc, message: ModelMessage) {
+        if (acc.openTools.isNotEmpty()) acc.deferredAfterTools += message else acc.history += message
     }
 
     private fun foldTurnFinished(acc: Acc, id: ItemId, e: KernelEvent.TurnFinished, redactor: RecordRedactor) {
@@ -270,6 +289,10 @@ internal object SessionProjector {
                 if (cur != null) acc.items[idx] = cur.copy(output = TOOL_OUTCOME_UNKNOWN, status = ItemStatus.FAILED)
             }
             acc.history += ModelMessage(role = "tool", content = TOOL_OUTCOME_UNKNOWN, toolCallId = callId, toolName = open.tool)
+        }
+        if (acc.openTools.isEmpty() && acc.deferredAfterTools.isNotEmpty()) {
+            acc.history += acc.deferredAfterTools
+            acc.deferredAfterTools.clear()
         }
     }
 

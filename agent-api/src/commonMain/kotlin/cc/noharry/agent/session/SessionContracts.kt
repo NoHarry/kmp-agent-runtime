@@ -17,7 +17,6 @@ import cc.noharry.agent.spi.reliability.RuntimeCompletionSummary
 import kotlinx.coroutines.flow.Flow
 
 /** Configuration for creating or updating a durable session. */
-@ExperimentalAgentRuntimeApi
 data class SessionOptions(
     val sessionId: SessionId? = null,
     val alias: String? = null,
@@ -36,7 +35,6 @@ data class SessionOptions(
 }
 
 /** Query filter and keyset pagination options for listing sessions. */
-@ExperimentalAgentRuntimeApi
 data class SessionQuery(
     val workspaceId: String? = null,
     val parentSessionId: SessionId? = null,
@@ -57,7 +55,6 @@ data class SessionQuery(
 }
 
 /** Public summary metadata of a session. */
-@ExperimentalAgentRuntimeApi
 data class SessionSummary(
     val id: SessionId,
     val parentSessionId: SessionId? = null,
@@ -83,7 +80,6 @@ data class SessionSummary(
 }
 
 /** One page of session summaries; [partial] is true when the backing catalog is rebuilding asynchronously. */
-@ExperimentalAgentRuntimeApi
 data class SessionPage(
     val items: List<SessionSummary>,
     val nextCursor: String? = null,
@@ -91,7 +87,6 @@ data class SessionPage(
 )
 
 /** Consistent point-in-time read view of a session's projected state and items. */
-@ExperimentalAgentRuntimeApi
 data class SessionSnapshot(
     val summary: SessionSummary,
     val cursor: SessionCursor,
@@ -101,7 +96,6 @@ data class SessionSnapshot(
 )
 
 /** Terminal snapshot of one completed, waiting, interrupted, or failed turn. */
-@ExperimentalAgentRuntimeApi
 data class TurnResult(
     val turnId: TurnId,
     val status: TurnStatus,
@@ -114,7 +108,6 @@ data class TurnResult(
 )
 
 /** Optional metadata when steering an active turn via [TurnHandle.steer]. */
-@ExperimentalAgentRuntimeApi
 data class SessionSteerOptions(
     val requestId: String? = null,
     val answering: String? = null,
@@ -132,7 +125,6 @@ data class SessionSteerOptions(
  * Starting a turn via [startTurn] runs it once; subscribing to [events] only observes the stream, so cancelling a
  * collector never implicitly terminates an active turn.
  */
-@ExperimentalAgentRuntimeApi
 interface AgentSession {
     val id: SessionId
 
@@ -148,7 +140,6 @@ interface AgentSession {
 }
 
 /** Handle to one admitted turn execution, providing decoupled observation, steering, and interruption. */
-@ExperimentalAgentRuntimeApi
 interface TurnHandle {
     val id: TurnId
     val events: Flow<TurnEvent>

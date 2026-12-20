@@ -92,12 +92,14 @@ internal fun contractMultimodalRequest(): ModelRequest =
         tools = listOf(ModelTool("demo_tool", "{}")),
     )
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 internal fun eventSummary(events: List<ModelEvent>): List<String> =
-    events.map { event ->
+    events.mapNotNull { event ->
         when (event) {
             is ModelEvent.ThinkingDelta -> event.text
             is ModelEvent.TextDelta -> event.text
             is ModelEvent.ToolCall -> event.name
+            is ModelEvent.ToolCallDelta -> null
             is ModelEvent.UsageDelta -> "usage"
             is ModelEvent.SearchActivity -> "search"
             is ModelResponseMetadata -> "metadata"

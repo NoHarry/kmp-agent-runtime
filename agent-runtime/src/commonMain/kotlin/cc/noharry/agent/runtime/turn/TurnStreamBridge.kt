@@ -41,10 +41,16 @@ internal class TurnStreamBridge(
     private val reasoningItemId = ItemId("$attemptId.reason")
     private var textStarted = false
     private var reasoningStarted = false
+    private var reasoningCompleted = false
     private val textBuf = StringBuilder()
     private val reasoningBuf = StringBuilder()
     private val textWindow = StreamingRedactionWindow(redactor)
     private val reasoningWindow = StreamingRedactionWindow(redactor)
+    private val toolPrepPendingChars = LinkedHashMap<String, Int>()
+    private val toolPrepNames = LinkedHashMap<String, String>()
+    private val toolPrepAnnounced = HashSet<String>()
+    private val toolPrepItemIds = LinkedHashMap<String, ItemId>()
+    private val toolPrepNameCounts = LinkedHashMap<String, Int>()
     private var signature: String? = null
     private val toolCalls = mutableListOf<PendingToolCall>()
     private var usage: Usage? = null
@@ -56,8 +62,11 @@ internal class TurnStreamBridge(
         when (event) {
             is ModelEvent.ThinkingDelta -> handleThinking(event)
             is ModelEvent.TextDelta -> handleText(event)
+            is ModelEvent.ToolCallDelta -> handleToolCallDelta(event)
             is ModelEvent.ToolCall -> {
                 markFirstEvent()
+                closeReasoningIfOpen()
+                flushToolPrep(event.id, event.name)
                 toolCalls += PendingToolCall(
                     callId = event.id,
                     toolName = event.name,
@@ -79,12 +88,8 @@ internal class TurnStreamBridge(
      */
     suspend fun finishSuccess(): StreamedRoundResult {
         if (sawCompleted) {
-            flushReasoningWindow()
+            closeReasoningIfOpen()
             flushTextWindow()
-            if (reasoningStarted) {
-                val redacted = redactor.redactHostView(reasoningBuf.toString())
-                emitEvent(TurnEvent.ItemCompleted(SessionItem.Reasoning(reasoningItemId, turnId, redacted, ItemStatus.COMPLETED)))
-            }
             if (textStarted) {
                 val phase = if (toolCalls.isEmpty()) MessagePhase.FINAL else MessagePhase.COMMENTARY
                 val redacted = redactor.redactHostView(textBuf.toString())
@@ -110,7 +115,7 @@ internal class TurnStreamBridge(
 
     private suspend fun handleThinking(event: ModelEvent.ThinkingDelta) {
         event.signature?.takeIf(String::isNotBlank)?.let { signature = it }
-        if (event.text.isEmpty()) return
+        if (event.text.isEmpty() || reasoningCompleted) return
         markFirstEvent()
         reasoningBuf.append(event.text)
         emitSafeReasoning(reasoningWindow.append(event.text))
@@ -121,6 +126,43 @@ internal class TurnStreamBridge(
         markFirstEvent()
         textBuf.append(event.text)
         emitSafeText(textWindow.append(event.text))
+    }
+
+    private suspend fun handleToolCallDelta(event: ModelEvent.ToolCallDelta) {
+        markFirstEvent()
+        closeReasoningIfOpen()
+        val key = event.id.ifBlank { "call" }
+        val cleanName = event.name.trim().ifEmpty { toolPrepNames[key].orEmpty() }
+        if (cleanName.isNotEmpty()) toolPrepNames[key] = cleanName
+        val pending = (toolPrepPendingChars[key] ?: 0) + event.argumentsDelta.length
+        toolPrepPendingChars[key] = pending
+        val firstAnnounce = cleanName.isNotEmpty() && toolPrepAnnounced.add(key)
+        if (firstAnnounce || pending >= TOOL_PREP_EMIT_THRESHOLD_CHARS) {
+            flushToolPrep(key, cleanName, allowZero = firstAnnounce)
+        }
+    }
+
+    private suspend fun flushToolPrep(key: String, fallbackName: String, allowZero: Boolean = false) {
+        val chars = toolPrepPendingChars.remove(key) ?: 0
+        val name = (toolPrepNames[key] ?: fallbackName).trim().ifEmpty { "tool" }
+        val safeName = name.replace(Regex("[^A-Za-z0-9_.:-]"), "_")
+        if (chars > 0 || allowZero) {
+            val prepItemId = toolPrepItemIds.getOrPut(key) {
+                val ordinal = (toolPrepNameCounts[safeName] ?: 0) + 1
+                toolPrepNameCounts[safeName] = ordinal
+                val suffix = if (ordinal == 1) safeName else "$safeName#$ordinal"
+                ItemId("$attemptId.toolprep.$suffix").also { provisionalIds += it }
+            }
+            emitEvent(TurnEvent.ItemDelta(prepItemId, chars.toString(), attemptId))
+        }
+    }
+
+    private suspend fun closeReasoningIfOpen() {
+        if (!reasoningStarted || reasoningCompleted) return
+        flushReasoningWindow()
+        reasoningCompleted = true
+        val redacted = redactor.redactHostView(reasoningBuf.toString())
+        emitEvent(TurnEvent.ItemCompleted(SessionItem.Reasoning(reasoningItemId, turnId, redacted, ItemStatus.COMPLETED)))
     }
 
     private suspend fun flushReasoningWindow() {
@@ -163,6 +205,8 @@ internal class TurnStreamBridge(
         }
     }
 }
+
+private const val TOOL_PREP_EMIT_THRESHOLD_CHARS = 256
 
 /**
  * Rolling overlap window (`maxSecretLen - 1`) redactor for streaming deltas.

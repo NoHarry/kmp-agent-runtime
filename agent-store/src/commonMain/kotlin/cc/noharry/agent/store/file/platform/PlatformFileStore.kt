@@ -1,6 +1,5 @@
 package cc.noharry.agent.store.file.platform
 
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.InternalAgentRuntimeApi
 import cc.noharry.agent.store.DurabilityMode
 import cc.noharry.agent.store.StoreLimits
@@ -11,7 +10,6 @@ import cc.noharry.agent.store.file.codec.FlogWireFormat
 import kotlinx.coroutines.CoroutineDispatcher
 
 /** Configuration for `:agent-store-file` `.flog` storage instances. */
-@ExperimentalAgentRuntimeApi
 data class FlogConfig(
     val defaultDurability: DurabilityMode = DurabilityMode.BARRIER_SYNC,
     val sectorAlignBarriers: Boolean? = null,

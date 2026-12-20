@@ -58,13 +58,21 @@ internal class DualChannelStreamPump(
     private val scope: CoroutineScope,
     private val extensionBridge: HostExtensionBridge,
     private val connectionsProvider: suspend () -> List<ServerConnectionSession>,
+    private val approvalProxyTargetsProvider: (suspend (SessionId) -> List<SessionId>)? = null,
 ) {
     private data class SubscriptionKey(val connectionId: String, val sessionId: SessionId)
     private data class ApprovalKey(val sessionId: SessionId, val approvalId: String)
+    private data class PendingApprovalEntry(
+        val sessionId: SessionId,
+        val proxiedSessionId: SessionId?,
+        val approval: SessionItem.Approval,
+        val targetConnectionIds: MutableSet<String>,
+        val requestJobs: MutableList<Job> = mutableListOf(),
+    )
 
     private val mutex = Mutex()
     private val subscriptionJobs = LinkedHashMap<SubscriptionKey, Job>()
-    private val pendingApprovals = LinkedHashMap<ApprovalKey, SessionItem.Approval>()
+    private val pendingApprovals = LinkedHashMap<ApprovalKey, PendingApprovalEntry>()
     private val activeTurns = LinkedHashMap<SessionId, ArrayDeque<TurnHandle>>()
 
     /** Starts Channel A durable replay + live tail for [connection] on [session]. */
@@ -109,10 +117,11 @@ internal class DualChannelStreamPump(
         preStartHeadSeq: Long = 0L,
         freshTerminalCheck: (suspend (SessionId, TurnId, Long) -> Pair<Boolean, Long>)? = null,
     ) {
-        mutex.withLock {
+        val added = mutex.withLock {
             val queue = activeTurns.getOrPut(sessionId) { ArrayDeque() }
-            if (queue.none { it === handle }) queue.addLast(handle)
+            if (queue.any { it === handle }) false else { queue.addLast(handle); true }
         }
+        if (!added) return
         scope.launch {
             var observedTerminal: TurnEvent? = null
             try {
@@ -152,7 +161,7 @@ internal class DualChannelStreamPump(
                     if (q.isEmpty()) activeTurns.remove(sessionId)
                 }
                 pendingApprovals.entries
-                    .filter { it.key.sessionId == sessionId && it.value.turnId == handle.id }
+                    .filter { it.key.sessionId == sessionId && it.value.approval.turnId == handle.id }
                     .map { it.key }
                     .forEach(pendingApprovals::remove)
             }
@@ -211,7 +220,7 @@ internal class DualChannelStreamPump(
         }
     }
 
-    /** Resolves a pending [SessionItem.Approval] from an explicit `approval/respond` RPC. */
+    /** Resolves a pending [SessionItem.Approval] from an explicit `approval/respond` RPC or reverse request reply. */
     suspend fun resolveApproval(
         sessionId: SessionId,
         approvalId: String,
@@ -219,30 +228,94 @@ internal class DualChannelStreamPump(
         decidedBy: String,
         reason: String? = null,
     ): Boolean {
-        val approval = mutex.withLock { pendingApprovals[ApprovalKey(sessionId, approvalId)] } ?: return false
+        val entry = mutex.withLock {
+            pendingApprovals.values.firstOrNull {
+                it.approval.id.value == approvalId &&
+                    (it.sessionId == sessionId || it.proxiedSessionId == sessionId) &&
+                    (it.targetConnectionIds.isEmpty() || decidedBy in it.targetConnectionIds)
+            }
+        } ?: return false
+        val approval = entry.approval
         val result = when (decision) {
             ApprovalDecision.APPROVE_ONCE -> approval.approve(SessionApprovalScope.ONCE)
             ApprovalDecision.APPROVE_SESSION -> approval.approve(SessionApprovalScope.SESSION)
             ApprovalDecision.DENY -> approval.deny(reason)
         }
         if (result == RespondResult.ACCEPTED) {
-            mutex.withLock { pendingApprovals.remove(ApprovalKey(sessionId, approvalId)) }
-            broadcastDurable(sessionId) { conn ->
-                conn.deliverDurable(
-                    ServerNotifications.APPROVAL_RESOLVED,
-                    ApprovalResolvedNotification(sessionId.value, approval.turnId.value, approvalId, decision, decidedBy),
-                )
+            val jobs = mutex.withLock {
+                pendingApprovals.remove(ApprovalKey(entry.sessionId, approvalId))?.requestJobs?.toList().orEmpty()
+            }
+            jobs.forEach { it.cancel() }
+            val notice = ApprovalResolvedNotification(entry.sessionId.value, approval.turnId.value, approvalId, decision, decidedBy)
+            broadcastDurableToAny(listOfNotNull(entry.sessionId, entry.proxiedSessionId)) { conn ->
+                conn.deliverDurable(ServerNotifications.APPROVAL_RESOLVED, notice)
             }
             return true
         }
         return false
     }
 
+    /** Fails closed any pending approval whose last interactive target connection disconnected. */
+    suspend fun onConnectionDisconnected(connectionId: String) {
+        val orphaned = mutex.withLock {
+            val toDeny = mutableListOf<PendingApprovalEntry>()
+            val it = pendingApprovals.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next().value
+                if (entry.targetConnectionIds.remove(connectionId) && entry.targetConnectionIds.isEmpty()) {
+                    toDeny += entry
+                    it.remove()
+                }
+            }
+            toDeny
+        }
+        orphaned.forEach { denyEntry(it, "INTERACTION_UNAVAILABLE: interactive subscriber disconnected") }
+    }
+
+    /** Cancels and denies any pending approvals belonging to [sessionId] (direct or proxied). */
+    suspend fun cancelSessionApprovals(sessionId: SessionId, reason: String) {
+        val removed = mutex.withLock {
+            val toDeny = mutableListOf<PendingApprovalEntry>()
+            val it = pendingApprovals.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next().value
+                if (entry.sessionId == sessionId || entry.proxiedSessionId == sessionId) {
+                    toDeny += entry
+                    it.remove()
+                }
+            }
+            toDeny
+        }
+        removed.forEach { denyEntry(it, reason) }
+    }
+
+    /** Removes any stale pending approvals for a finished turn on [sessionId]. */
+    suspend fun cancelTurnApprovals(sessionId: SessionId, turnId: TurnId, reason: String) {
+        val removed = mutex.withLock {
+            val toDeny = mutableListOf<PendingApprovalEntry>()
+            val it = pendingApprovals.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next().value
+                if (entry.sessionId == sessionId && entry.approval.turnId == turnId) {
+                    toDeny += entry
+                    it.remove()
+                }
+            }
+            toDeny
+        }
+        removed.forEach { denyEntry(it, reason) }
+    }
+
     suspend fun shutdown() {
-        val jobs = mutex.withLock {
-            val copy = subscriptionJobs.values.toList()
+        val (jobs, pending) = mutex.withLock {
+            val copyJobs = subscriptionJobs.values.toList()
+            val copyPending = pendingApprovals.values.toList()
             subscriptionJobs.clear(); pendingApprovals.clear(); activeTurns.clear()
-            copy
+            copyJobs to copyPending
+        }
+        pending.forEach { entry ->
+            entry.requestJobs.forEach { it.cancel() }
+            runCatching { entry.approval.deny("Server shutting down") }
         }
         jobs.forEach { it.cancel() }
     }
@@ -318,7 +391,13 @@ internal class DualChannelStreamPump(
 
     private suspend fun routeApprovalToInteractiveSubscribers(sessionId: SessionId, approval: SessionItem.Approval) {
         val approvalId = approval.id.value
-        val interactiveTargets = connectionsProvider().filter { it.isInteractiveSubscriber(sessionId) }
+        val connections = connectionsProvider()
+        val directTargets = connections.filter { it.isInteractiveSubscriber(sessionId) }
+        val (interactiveTargets, proxiedSessionId) = if (directTargets.isNotEmpty()) {
+            directTargets to null
+        } else {
+            findProxiedInteractiveTargets(sessionId, connections)
+        }
         if (interactiveTargets.isEmpty()) {
             approval.deny("INTERACTION_UNAVAILABLE: no interactive subscriber for session '${sessionId.value}'")
             broadcastDurable(sessionId) { conn ->
@@ -329,17 +408,65 @@ internal class DualChannelStreamPump(
             }
             return
         }
-        mutex.withLock { pendingApprovals[ApprovalKey(sessionId, approvalId)] = approval }
+        val targetIds = interactiveTargets.mapTo(linkedSetOf()) { it.connectionId }
+        val entry = PendingApprovalEntry(sessionId, proxiedSessionId, approval, targetIds)
+        val effectiveReason = formatApprovalReason(sessionId, approval.reason, proxied = proxiedSessionId != null)
         val req = ApprovalRequestParams(
             sessionId.value, approval.turnId.value, approvalId, approvalId,
-            approval.tool, approval.arguments, approval.domain, approval.reason, approval.alwaysAsk, approval.expiresAtEpochMillis,
+            approval.tool, approval.arguments, approval.domain, effectiveReason, approval.alwaysAsk, approval.expiresAtEpochMillis,
         )
-        for (conn in interactiveTargets) {
-            scope.launch {
-                val answer = runCatching { conn.requestClient(ServerRequests.APPROVAL_REQUEST, req) }.getOrNull() ?: return@launch
-                resolveApproval(sessionId, answer.approvalId, answer.decision, conn.connectionId, answer.reason)
+        mutex.withLock {
+            pendingApprovals[ApprovalKey(sessionId, approvalId)] = entry
+            for (conn in interactiveTargets) {
+                entry.requestJobs += scope.launch {
+                    val answer = runCatching { conn.requestClient(ServerRequests.APPROVAL_REQUEST, req) }.getOrNull()
+                    val accepted = answer != null && answer.approvalId == approvalId &&
+                        resolveApproval(sessionId, answer.approvalId, answer.decision, conn.connectionId, answer.reason)
+                    if (!accepted) failApprovalTarget(sessionId, approvalId, conn.connectionId)
+                }
             }
         }
+    }
+
+    private suspend fun failApprovalTarget(sessionId: SessionId, approvalId: String, connectionId: String) {
+        val exhausted = mutex.withLock {
+            val key = ApprovalKey(sessionId, approvalId)
+            val entry = pendingApprovals[key] ?: return@withLock null
+            entry.targetConnectionIds.remove(connectionId)
+            if (entry.targetConnectionIds.isEmpty()) pendingApprovals.remove(key) else null
+        }
+        exhausted?.let { denyEntry(it, "INTERACTION_UNAVAILABLE: interactive approval delivery failed") }
+    }
+
+    private suspend fun denyEntry(entry: PendingApprovalEntry, reason: String) {
+        entry.requestJobs.forEach { it.cancel() }
+        val approval = entry.approval
+        if (approval.deny(reason) == RespondResult.ACCEPTED) {
+            val notice = ApprovalResolvedNotification(
+                entry.sessionId.value, approval.turnId.value, approval.id.value, ApprovalDecision.DENY, "SYSTEM",
+            )
+            broadcastDurableToAny(listOfNotNull(entry.sessionId, entry.proxiedSessionId)) { conn ->
+                conn.deliverDurable(ServerNotifications.APPROVAL_RESOLVED, notice)
+            }
+        }
+    }
+
+    private suspend fun findProxiedInteractiveTargets(
+        sessionId: SessionId,
+        connections: List<ServerConnectionSession>,
+    ): Pair<List<ServerConnectionSession>, SessionId?> {
+        val ancestors = approvalProxyTargetsProvider?.invoke(sessionId).orEmpty()
+        for (ancestorId in ancestors) {
+            val matches = connections.filter { it.isInteractiveSubscriber(ancestorId) }
+            if (matches.isNotEmpty()) return matches to ancestorId
+        }
+        return emptyList<ServerConnectionSession>() to null
+    }
+
+    private fun formatApprovalReason(sessionId: SessionId, rawReason: String, proxied: Boolean): String {
+        if (!proxied) return rawReason
+        val prefix = "[subagent: ${sessionId.value}]"
+        return if (rawReason.startsWith(prefix)) rawReason else "$prefix $rawReason"
     }
 
     private suspend fun broadcastProvisional(sessionId: SessionId, send: (ServerConnectionSession) -> Boolean) {
@@ -348,6 +475,13 @@ internal class DualChannelStreamPump(
 
     private suspend fun broadcastDurable(sessionId: SessionId, send: suspend (ServerConnectionSession) -> Boolean) {
         for (conn in connectionsProvider()) if (conn.isSubscribed(sessionId)) send(conn)
+    }
+
+    private suspend fun broadcastDurableToAny(sessionIds: List<SessionId>, send: suspend (ServerConnectionSession) -> Boolean) {
+        val uniqueSessions = sessionIds.distinct()
+        for (conn in connectionsProvider()) {
+            if (uniqueSessions.any { conn.isSubscribed(it) }) send(conn)
+        }
     }
 
     companion object {

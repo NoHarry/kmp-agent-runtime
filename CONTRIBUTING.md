@@ -52,7 +52,7 @@ against the published `agent-runtime` and the BOM, and builds the apps on the ap
 same tasks with `-PsamplesFromMavenLocal`), so published dependency metadata that leaves out what a host needs fails
 there.
 
-Device tests (`ANDROID_SERIAL=<serial> ./gradlew :agent-runtime:connectedAndroidDeviceTest`,
+Device tests (`ANDROID_SERIAL=<serial> ./gradlew :agent-store:connectedAndroidDeviceTest`,
 `ANDROID_SERIAL=<serial> ./gradlew :agent-kit:connectedAndroidDeviceTest`) require an explicit `ANDROID_SERIAL`
 (enforced by a Gradle guard; pass `-PallowImplicitDevice=true` only when intentional). `./gradlew :agent-app-server:realServiceTest` runs the model services themselves, each whose
 key is in the environment (`AGENT_E2E_<SERVICE>_KEY`; see the host guide's "Model services"); it is never part of
@@ -75,11 +75,13 @@ key is in the environment (`AGENT_E2E_<SERVICE>_KEY`; see the host guide's "Mode
 
 ## Tools
 
-`tools/` holds Python helpers for working on the runtime: event-log reports (`session_latency.py`,
+`tools/` holds Python helpers for working on the runtime: legacy Format 3/4 diagnostic log reports (`session_latency.py`,
 `session_cache.py`), the probe analyzer (`bench_analyze`), A2A interop runners (`tools/a2a`), the app server's plugin
-package maker (`tools/agent-plugin`), its API listing by level (`tools/app-server-api`) and the session log's power-cut
-test on a rooted emulator (`tools/power-loss`, by hand before a release). Only the listing is needed
+package maker (`tools/agent-plugin`), and its API listing by level (`tools/app-server-api`). Only the listing is needed
 to build: `apiCheck` and `apiDump` run it with `python3`. Their tests: `cd tools && python -m unittest discover -s tests`.
+For `.flog` durability and recovery verification on a real Android device or emulator before a release, run
+`ANDROID_SERIAL=<serial> ./gradlew :agent-store:connectedAndroidDeviceTest` (`tools/power-loss/` is archived from the
+historical retired pre-1.0 SQLite `agent-runtime-android` storage engine).
 
 ## Releasing
 

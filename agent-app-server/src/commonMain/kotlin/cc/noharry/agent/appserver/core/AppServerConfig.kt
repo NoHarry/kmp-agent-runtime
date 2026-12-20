@@ -66,4 +66,5 @@ class AppServerConfig(
     val maxSubagentDepth: Int = 1,
     val maxConcurrentSubagents: Int = 6,
     val swarmConfig: SwarmHostConfig = SwarmHostConfig(),
+    val initialPlanMode: Boolean = false,
 )

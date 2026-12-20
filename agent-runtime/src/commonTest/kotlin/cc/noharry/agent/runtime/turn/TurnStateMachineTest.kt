@@ -185,4 +185,48 @@ class TurnStateMachineTest {
         assertEquals(Usage(inputTokens = 10, outputTokens = 5), produced.nextState.usage)
         assertEquals(TurnPhase.VERIFYING, produced.nextState.phase)
     }
+
+    @Test
+    fun challengeHintPersistsOnNoticeAndClearsWhenNextRoundProducesOutput() {
+        val verifying = baseState(TurnBudget(maxRounds = 4, maxCompletionChallenges = 2))
+            .copy(phase = TurnPhase.VERIFYING, round = 1, proposedFinalText = "Draft")
+        val challenged = TurnStateMachine.decide(
+            verifying,
+            TurnCommand.CompletionHookEvaluated(
+                CompletionDecision.Challenge("Need check", "Verify cabin sensor"),
+                hasUnresolvedObligations = false,
+            ),
+        )
+        val notice = assertIs<KernelEvent.NoticeRecorded>(challenged.eventsToCommit.single())
+        assertEquals("Verify cabin sensor", notice.modelPromptHint)
+        assertEquals(listOf("Verify cabin sensor"), challenged.nextState.pendingChallengeHints)
+
+        val toolRound = TurnStateMachine.decide(
+            challenged.nextState,
+            TurnCommand.ModelProduced("", toolCalls = listOf(PendingToolCall("c-verify", "verify", "{}"))),
+        )
+        assertTrue(toolRound.nextState.pendingChallengeHints.isEmpty())
+        val afterTool = TurnStateMachine.decide(
+            toolRound.nextState,
+            TurnCommand.ToolCompleted("c-verify", "verify", """{"ok":true}"""),
+        )
+        assertEquals(3, afterTool.nextState.round)
+        assertTrue(afterTool.nextState.pendingChallengeHints.isEmpty())
+
+        val textRound = TurnStateMachine.decide(challenged.nextState, TurnCommand.ModelProduced("Verified"))
+        assertTrue(textRound.nextState.pendingChallengeHints.isEmpty())
+
+        val atRoundCap = verifying.copy(round = 4)
+        val capped = TurnStateMachine.decide(
+            atRoundCap,
+            TurnCommand.CompletionHookEvaluated(
+                CompletionDecision.Challenge("Need check", "Should not leak"),
+                hasUnresolvedObligations = false,
+            ),
+        )
+        assertEquals(TurnPhase.TERMINAL, capped.nextState.phase)
+        assertTrue(capped.nextState.pendingChallengeHints.isEmpty())
+        val capNotice = assertIs<KernelEvent.NoticeRecorded>(capped.eventsToCommit.first())
+        assertNull(capNotice.modelPromptHint)
+    }
 }

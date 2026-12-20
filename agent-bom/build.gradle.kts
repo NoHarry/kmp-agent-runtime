@@ -3,7 +3,7 @@ plugins {
     id("com.vanniktech.maven.publish")
 }
 
-description = "One version for every Android Agent Runtime module."
+description = "One version for every KMP Agent Runtime module."
 
 dependencies {
     constraints {

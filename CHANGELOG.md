@@ -1,63 +1,72 @@
 # Changelog
 
-All notable changes are listed here. The project is 0.x: a minor release may break the API, and every break is
-called out; a patch release does not break it.
+All notable changes are listed here. Starting with `1.0.0`, the core conversation API (`:agent-api`, `:agent-store`,
+`:agent-runtime`) is stable; advanced Ring-2 extensions carry `@ExperimentalAgentRuntimeApi` and the decoupled app
+server (`:agent-app-protocol`, `:agent-app-server`) carries `@ExperimentalAppServerApi`.
 
 ## Unreleased (1.0.0-SNAPSHOT)
 
-- **Breaking. 1.0 Canonical Architecture Reset, Pure-Kotlin `.flog` Engine, and Zero-Cinterop KMP Cutover.**
-  - **Canonical Coroutine-Native Session API (`:agent-api`, `:agent-runtime`)**:
-    - Replaced legacy `AgentThread` / `ThreadEvent` / `ThreadItem` / `ThreadOptions` / `RuntimeDiagnostics` / `AgentRuntimeBuilder` APIs and Format 4 SPIs (`SessionEvent`, `SessionEventPayload`, `SessionEventQuery`, `LogProjection`, `ThreadLogStatus`) with coroutine-native `AgentRuntime` (`createSession`, `openSession`, `openByAlias`, `listSessions`, `forkSession`, `deleteSession`, `registerSecrets`, `shutdown`), `AgentSession`, `TurnHandle`, `SessionItem`, `TurnEvent`, `SessionEvent`, and `TurnExecutionBinding` (`ToolPolicyEvaluator`, `TurnLifecycleHook`, `ToolOutcomeListener`, `CompletionHook`, `ContextContributor`, `CompactionStrategy`).
-    - Renamed `ApprovalScope.THREAD` -> `ApprovalScope.SESSION` (and `SessionApprovalScope.SESSION` on `SessionItem.Approval`).
-    - Replaced `V2AgentRuntime` / `V2RuntimeConfig` with canonical `DefaultAgentRuntime` / `RuntimeConfig` in `cc.noharry.agent.runtime` as a pure-`commonMain` Ring-1 microkernel (zero SQLite, zero OkHttp/Okio/AndroidX, zero custom cinterop, zero blocking primitives).
-  - **Pure-Kotlin `.flog` Storage Engine (`:agent-store`)**:
-    - Replaced Format 4 SQLite `log.db`, `sqlite3` iOS cinterop, `org.xerial:sqlite-jdbc`, `Format4Migrator`, and `LogCatalogTask` with `:agent-store` (`SessionStore` SPI, `MemorySessionStore`, and pure-Kotlin binary `.flog` frame engine `FlogSessionStore` with per-tree locking, CRC32C checksums, CAS object staging, and crash-safe tail recovery).
-  - **Ring-2 Capabilities Consolidated in `:agent-kit`**:
-    - Migrated MCP (`2026-07-28`/Legacy `2025`, OAuth 2.1, Elicitation, Tasks with suspending `McpTaskPersistencePort` and host-injected `IosKeychainBacking`), VFS (+ SAF), HTTP/SSE transports, and clean `kit/{skills,web,workspace}` adapters out of `:agent-runtime` into `:agent-kit`.
-    - Canonicalized `TrajectoryProjector` (renamed from `TrajectoryProjectorV2`) + `MetricsExportV1` (integrated into `samples/bench-jvm`), and ported ACP `AcpAgent` (`cc.noharry.agent.acp`) onto canonical `AgentRuntime`/`AgentSession`/`TurnHandle`.
-  - **Canonical App Server & Protocol (`:agent-app-protocol`, `:agent-app-server`)**:
-    - Cut `:agent-app-protocol` over to `PROTOCOL_VERSION = 3` and canonical `AppClient` (`session/*` methods, zero legacy `thread/*` aliases) and `:agent-app-server` over to canonical `AppServer`, `AppServerPlugin`, and `{Jvm,Android,Ios}AppServerHost`.
-    - Added `ConfigSnapshotDto.reasoningEffort`, `config/setOption` support for `"reasoning"`/`"reasoningEffort"`, `AppServerConfig.initialApprovalMode` (decoupling initial default approval mode from the L1 `profilePolicy.maxApprovalPolicy` ceiling), `AppServerConfig.defaultMaxRounds`, and unbounded default `RuntimeConfig.maxRounds`/`maxToolCalls` (`Int.MAX_VALUE` unless explicitly bounded).
-  - **Zero Cinterops — Full 36 Coordinates & Native Linux iOS KLIBs**:
-    - Emptied `KMP_IOS_CINTEROP_MODULES` and `KMP_IOS_CINTEROP_DEPENDENT_MODULES`: all 7 published KMP libraries (`agent-api`, `agent-models`, `agent-store`, `agent-runtime`, `agent-kit`, `agent-app-protocol`, `agent-app-server`) compile and publish all 14 `iosArm64` + `iosSimulatorArm64` KLIBs (35 KMP + 1 BOM = 36 coordinates) natively on both Linux and macOS; iOS simulator test execution (`iosSimulatorArm64Test`) remains macOS-only.
-- **MCP, model and runtime safety fixes.**
-  - The built-in MCP transports decline redirects on every exchange, including discovery and session teardown. Custom transports must also disable redirects. `McpJsonRpcClassifier.classifyRawResponse` checks wire JSON for duplicate keys and invalid literals before decoding. Tool results reject null `isError` and malformed standard content blocks.
-  - Required mutations now have independent obligations per logical operation, even with identical arguments. Transport retries retain the same operation ID and obligation.
-  - Experimental `AgentRuntimeBuilder.redactShortSecrets` masks explicitly registered literals of three or more characters in streams and session logs. Ordinary credential sources retain their eight-character minimum.
-  - Bedrock rejects duplicate EventStream headers, non-event terminal frames and missing tool inputs. Gemini rejects candidate changes across frames.
-  - The JVM bench resolves credentials through `ModelClients`. Loopback Ollama uses no credentials unless `apiKeyEnv` is supplied. Bench configurations hide headers and URLs in diagnostics and reject unknown approval policies.
-- **Breaking. Native Kotlin Multiplatform (`jvm` + `android` + `iosArm64` + `iosSimulatorArm64`) & toolchain baseline.**
-  - Upgraded to Kotlin `2.4.21` (`languageVersion`/`apiVersion = 2.4`), JDK 17, and Android `minSdk = 26` (dropped `coreLibraryDesugaring`).
-  - Converted 7 core modules to KMP (`agent-api`, `agent-app-protocol`, `agent-acp`, `agent-runtime`, `agent-models`, `agent-app-server`, `agent-app-models`) using AGP `9.4.1`'s `com.android.kotlin.multiplatform.library` and KGP built-in `abiValidation {}` (`.klib.api` + `jvm/` + `android/`).
-  - **Added standalone KMP `:agent-models` (`cc.noharry.agent.models`)** with zero `agent-app-server` coupling, providing unified wire clients for `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`, `google-vertex`, `azure-openai-responses`, `openai-codex-responses`, and `bedrock-converse-stream` (including pure-KMP AWS SigV4 signing and EventStream decoding), an extensible `ModelClientRegistry` / `ModelClients` API, and a `pi-ai`-aligned built-in provider catalog with strict origin-scoped credential isolation.
-  - Mistral uses `openai-completions` and sends Chat Completions requests to `/v1/chat/completions`. The compatibility ID `mistral-conversations` selects the same Chat adapter.
-  - Hosts can call the public `defaultAgentModelsHttpTransport()` factory. All default model transports decline redirects. Custom transports must disable automatic redirects to protect credentials. Local Ollama ignores cloud credentials unless the caller specifies `auth` or `apiKeyEnv`.
-  - **Absorbed `:agent-runtime-android` into `:agent-runtime`.** The `cc.noharry:agent-runtime-android` artifact is removed; depend on `cc.noharry:agent-runtime` directly on Android, JVM, and iOS.
-  - Added scoped `AppServer.start(platform, config): AppServerInstance`, `ServiceKey<T>`, `AppServerPlatform`, `CorePluginHost`, `CoreModelsPlugin` (with single-source build-generated `services.json` data for iOS/JVM/Android), `JvmQuickJsSandbox`, and native iOS `IosLogStorage` (SQLite3 C-interop + `F_FULLFSYNC` CAS), `DarwinHttpTransport` incremental SSE, `IosKeychainStore`, and `ASWebAuthenticationSession` launcher.
-- **Breaking. Session Log Format 4 (`user_version = 2`, Pure CAS Blob Backend).**
-  - Bumped `LogCodec.FORMAT_VERSION = 4` and `SessionEvent.SCHEMA_VERSION = 4`; lowered long-string folding threshold to `4096` UTF-8 bytes; eliminated `ThreadLocal` via explicit `BlobFoldContext`.
-  - Replaced SQLite `blobs` storage with filesystem CAS (`<root>/blobs/<2-hex>/<64-hex>`) gated by SQLite `blob_objects`, `blob_refs` (strict per-thread isolation), and `blob_gc` with read-pin protection and SHA-256 read verification.
-  - Opening a legacy `user_version = 1` (Format 3) store reports `StorageMode.NEEDS_MIGRATION` without mutating it; use standalone `Format4Migrator` (`cc.noharry.agent.migrator`) or `tools/migrate_format4.py` for verified staging + atomic swap migration.
-  - Upgraded `HistoryProjection` (`AGH7`) to store lean `ProjectedText.Inline | ProjectedText.BlobRef` with bounded byte-budget LRU prefetching, and added first-class `ThreadExporter` + `verify()`.
-- **Breaking. MCP `2026-07-28` First-Class Protocol Stack.**
-  - Added KMP `McpClient` / `StreamableMcpClient` (`AUTO` default) supporting stateless `Modern2026Dialect` (`2026-07-28`, `server/discover`, `subscriptions/listen`, HTTP 400 `-32022/-32021/-32020`, per-request `_meta` & routing headers) and stateful `Legacy2025Dialect` (`2025-11-25/06-18/03-26`), true incremental `HttpTransport.stream()` SSE, unified `McpCallOutcome`, multimodal `image`/`resource_link`/`resources/*`/`prompts/*`, `ToolAnnotations`, and generation-based catalog caches.
-  - Added `McpJsonRpcClassifier.classifyResponse` for strict JSON-RPC and `tools/call` validation. Malformed responses after non-idempotent dispatch produce `UnknownOutcome`.
-  - Added full MCP OAuth 2.1 (`McpOAuth2Provider`: RFC 9728/8414/8707, OIDC fallback, CIMD + DCR, PKCE S256, single-flight refresh, `403 insufficient_scope` step-up, non-interactive `AuthRequiredException`, `SecretStore` + `IosKeychainSecretStore`), MCP Elicitation (JSON Schema validator, URL safety policy, MRTR coordinator, Legacy reverse-RPC bridge), and MCP Tasks (`io.modelcontextprotocol/tasks` client + durable `FileMcpTaskStore` + cross-restart recovery).
-- **Unified `EffectiveToolExecutionPolicy` & Kernel High-ROI.**
-  - Added `ToolExecutionTrustLevel`, `EffectiveToolExecutionPolicy`, and `ToolExecutionPolicyResolver` enforced consistently across approval (including `ActingToolGate`), read-only parallel batching, F3 durability flush, and transport-loss retry (untrusted MCP tools never silently bypass approval or retry mutating calls).
-  - Upgraded `ModelImage` to content-based SHA-256 equality/fingerprinting, added `K6/B7` `imageFoldStep` (`SessionEventPayload.ImageView.foldStep`), `search_history` v2 streaming search over offloaded blobs, compact `PromptPrefix`, and virtual workspace vs external `filesystem` MCP disambiguation.
-- **Android Use 2.0 (`agent-android-use`).**
-  - Unified logical `AndroidUseViewport`, symmetric 3-state `includeScreenshot` on `android_observe` and `android_action`, decoupled capture signature vs JPEG attachment, bounded static `content` layer with strict password redaction, semantic-coverage WebView/SurfaceView downgrade, `(runId, displayId)` no-progress & A→B→A loop detector, and multi-point `GesturePath` (`draw_path`).
-- **App protocol.**
-  - Added independent MCP Interaction/Elicitation DTOs (`interaction/requested`, `interaction/respond`, `interaction/resolved`), bounded backpressure `BoundedMessageChannel`, and `ProviderProfileOption` cross-provider model readiness fields.
-- **General-purpose execution safety, ownership, streaming & origin primitives (`agent-api`, `agent-runtime`, `agent-app-server`, `agent-acp`).**
-  - Providers can report experimental `OperationResolution` receipts in `ToolCallResult.reconciledOperations` for earlier required mutations by the same provider in the same run.
-  - Added experimental `ToolOutcomeKind` (`COMPLETED`, `DOMAIN_REJECTED`, `INDETERMINATE`, `UNAVAILABLE`) on `ToolCallResult.outcomeKind` for single-pass outcome normalization and availability-only circuit breaking, execution-attempt-scoped `ActiveRunState` preserving dispatch authority / breaker / read guard / write budget across same-process approval continuations, inline execution for policy-decided automatic approvals (`APPROVE_ALL`, `REMEMBER`, `DENY_ALL`), host-authorized first-party short tool names (`AgentRuntimeBuilder.tools(provider, shortNames)`), opt-in `AgentRuntimeBuilder.workspacePathResolver(WorkspacePathResolver)`, and UTF-8 boundary-safe `read_file` pagination.
-  - **Frozen approvals & commit truth**: recursive canonical JSON & duplicate-key rejection before approval and confirmed execution; frozen `McpToolRef` / policy / canonical schema digest verification with `APPROVAL_DRIFT_REJECTED` (including blocking stricter `alwaysAsk = true` escalation); stable logical `ToolCallContext.operationId` across transport retries; explicit `ToolCallResult.commitStatus` preserving 4-state `RuntimeCommitStatus.UNKNOWN` / `COMMITTED` / `NO_CHANGE_REQUIRED` without blind retries, aligned `tool.started` post-permit dispatch boundary, and unified explicit/implicit completion gate exposing redacted `TurnResult.completion`.
-  - **Execution ownership, preemption & recording fences**: atomic `CANCEL_AND_REPLACE` admission (never interrupting an active turn on queue rejection), opt-in single-session `SessionRunConflictPolicy.REPLACE_LATEST` (`TURN_SUPERSEDED`), opaque `TurnHandle` (`AgentThread.generation`, `activeTurnHandle()`, targeted `interrupt(handle)`, `cancelAndJoin(handle)`), lock-checked `SteerOptions.expectedTurnId` / `expectedHandle` (`SteerResult.TURN_MISMATCH`), `RecordedTurn.expectedGeneration` (`GENERATION_MISMATCH`), public `@ExperimentalAgentRuntimeApi AgentRuntimeBuilder.buildStore()` / `buildStoreAsync()`, and `AppServerPlugin` `Turns.submit` / `replaceTurn` / `stopTurn` (`TurnSubmissionReceipt`).
-  - **Streaming attempt semantics & transient `InputOrigin`**: `ThreadEvent.ItemDelta.attemptId`, `ThreadEvent.OutputInvalidated`, and `ItemsProjection` v10 support explicit removal of invalidated rows in `agent-app-server` and per-attempt buffering in `agent-acp`. `LoopLimits.retryAfterVisibleOutput` defaults to `true`. Set it to `false` to prohibit silent retries after visible output. Immutable, non-persisted `InputOrigin` (`Typed`, `Voice`, `External`, `Ambiguous` + merge degradation on mixed steering) propagated through `TurnInput`, `SteerOptions`, `HookContext`, live `Approval`, and `ToolCallContext`.
-  - **Hook diagnostics & early input snapshots**: structured redacted `runtime.hook.observation` (`DiagKind.TRACE`) diagnostics (including late post-detach persistence), bounded runtime-owned `RuntimeHookChain` observer drain/cancel, and synchronous pre-admission `InputPart.Image` snapshotting on `runStreamed` collection.
-  - **Binary note (`1.0.0`)**: primary constructors and generated `copy` signatures of `TurnInput`, `TurnResult`, `SteerOptions`, `HookContext`, `ToolCallContext`, `ToolCallResult`, `ThreadEvent.TurnStarted`, `ThreadEvent.ItemDelta`, and `RecordedTurn` add trailing optional fields. The `LoopLimits` constructor adds the optional trailing parameter `retryAfterVisibleOutput`. Secondary constructors and `@JvmOverloads` preserve source compatibility. Recompile against `1.0.0`.
+> **Upgrading from 0.6.1:** `1.0.0` is a clean-slate Kotlin Multiplatform architecture reset. It replaces SQLite
+> `log.db` with the pure-Kotlin `.flog` engine (prior 0.6 SQLite logs are not migrated automatically), raises the
+> toolchain baseline to **Kotlin 2.4 / JDK 17 / Android `minSdk = 26`**, consolidates the repository into **8
+> published modules (36 Maven Central coordinates)**, and replaces the legacy `AgentThread` / `AgentRuntimeBuilder` API
+> with coroutine-native `AgentRuntime` / `AgentSession` / `TurnHandle`.
+
+- **Breaking. Repository & Toolchain Baseline (`kmp-agent-runtime`, 8 Modules / 36 Coordinates).**
+  - Renamed the repository to `NoHarry/kmp-agent-runtime` (Maven Central coordinates remain unchanged under
+    `cc.noharry:agent-*`).
+  - Upgraded to Kotlin `2.4.21`, JDK 17, and Android `minSdk = 26` (dropped `coreLibraryDesugaring`).
+  - Converted all 7 library modules (`agent-api`, `agent-models`, `agent-store`, `agent-runtime`, `agent-kit`,
+    `agent-app-protocol`, `agent-app-server`) to Kotlin Multiplatform (`jvm`, `android`, `iosArm64`,
+    `iosSimulatorArm64`) with **zero custom cinterops** — all 36 Maven Central coordinates (35 KMP + `agent-bom`)
+    compile and publish natively on both Linux and macOS.
+  - Absorbed retired modules into the canonical 8-module layout: `agent-runtime-android` -> `:agent-runtime`;
+    `agent-store-file` -> `:agent-store`; `agent-app-models` -> `:agent-models`; `agent-acp`, `agent-a2a`,
+    `agent-android-use`, `agent-exec-js` -> `:agent-kit` (with A2A Java SDK and Zipline QuickJS kept `compileOnly`).
+- **Breaking. Stable Coroutine-Native Core API (`:agent-api`, `:agent-runtime`).**
+  - Replaced legacy `AgentThread` / `ThreadEvent` / `ThreadItem` / `ThreadOptions` / `AgentRuntimeBuilder` with stable
+    coroutine-native `AgentRuntime`, `AgentSession`, `TurnHandle`, `SessionItem`, `TurnEvent`, `SessionEvent`,
+    `DefaultAgentRuntime`, and `RuntimeConfig` (no `@ExperimentalAgentRuntimeApi` opt-in required on the core
+    quick-start path).
+  - Renamed `ApprovalScope.THREAD` -> `ApprovalScope.SESSION` and `SessionApprovalScope.SESSION`.
+  - Unbounded default `RuntimeConfig.maxRounds` / `maxToolCalls` unless explicitly configured by the host.
+  - Added bounded-concurrency parallel execution for consecutive `EffectiveToolExecutionPolicy.parallelReadOnlySafe`
+    tools (`ToolBatchExecutor`, cap 8) with isolated execution, serial deterministic `OperationReconciler` settlement,
+    per-tool `.flog` commits, and interrupt/timeout settlement with zero orphaned tool starts.
+  - Added `PromptAssembler` system+tool overhead accounting, deterministic `ModelRequest.promptCacheKey = "session:<id>"`,
+    and single-retry aggressive compaction (`maxHistoryChars / 2`) on `PROVIDER_CONTEXT_WINDOW_EXCEEDED`.
+  - Added `ModelEvent.ToolCallDelta` (with per-call `.toolprep.<tool>` provisional stream tracking and invalidation)
+    and `TurnLifecycleHook.onTurnAdmitted(sessionId, handle)`.
+  - Preserved frozen approval digests (`APPROVAL_DRIFT_REJECTED`), `EffectiveToolExecutionPolicy`,
+    `OperationResolution` reconciliation receipts, `InputOrigin`, and rolling-window split-secret redaction.
+- **Breaking. Pure-Kotlin `.flog` Storage Engine (`:agent-store`).**
+  - Replaced SQLite `log.db`, `org.xerial:sqlite-jdbc`, and iOS `sqlite3` cinterop with `SessionStore`,
+    `MemorySessionStore`, and `FlogSessionStore` (binary `.flog` frame log with CRC32C checksums, CAS blob staging,
+    per-tree locking, thin OS durability adapters, and crash-safe tail recovery).
+- **Standalone Multiplatform Model Adapters (`:agent-models`).**
+  - Added standalone KMP wire clients for `openai-completions`, `openai-responses`, `anthropic-messages`,
+    `google-generative-ai`, `google-vertex`, `azure-openai-responses`, `openai-codex-responses`, and
+    `bedrock-converse-stream` (pure-KMP AWS SigV4 + EventStream), plus an embedded 40+ provider catalog with
+    origin-scoped credential isolation and automatic redirect rejection.
+  - Coalesced consecutive parallel tool calls/results on OpenAI Chat (`tool_calls`) and Anthropic Messages
+    (`tool_use` / `tool_result`), classified HTTP 400/413/422 context-window-exceeded payloads into
+    `PROVIDER_CONTEXT_WINDOW_EXCEEDED`, and guarded against truncated tool JSON in incomplete streams.
+- **Composable Ring-2 Capabilities (`:agent-kit`).**
+  - Consolidated MCP `2026-07-28` / Legacy `2025` (Streamable HTTP, OAuth 2.1, Elicitation, Tasks), VFS/SAF with
+    pure-KMP Myers multi-hunk unified diff (`UnifiedDiffEngine`), coding harness verification (`CodingVerificationHook`,
+    `ExecutionEvidenceLedger`), subagents and shared-board Swarm (`SwarmCoordinator`, `SwarmToolProvider`,
+    `BoardService`), Markdown memory, tiered compaction, `TrajectoryProjector` + `MetricsExportV1`, canonical ACP, A2A,
+    Android Use 2.0, and QuickJS execution.
+- **Breaking. Canonical App Server & Protocol v3 (`:agent-app-protocol`, `:agent-app-server`, experimental).**
+  - Cut `:agent-app-protocol` over to `PROTOCOL_VERSION = 3` (`session/*` methods, zero `thread/*` aliases) and
+    `AppClient`; unified JVM, Android, and iOS onto pure-KMP `AppServer`, `AppServerPlugin`, and
+    `{Jvm,Android,Ios}AppServerHost`.
+  - Added `reasoningEffort` & `planMode` (`ConfigSnapshotDto`, `AppServerConfig.initialPlanMode`, `config/setOption`
+    with kernel-enforced read-only shell/file-edit blocking when `planMode = true`), `AppServerConfig.initialApprovalMode`,
+    `AppServer.askQuestion` / `PluginRuntimeBridge.askQuestion`, parent-proxied child approvals and questions with
+    strict target-connection ownership & disconnect fail-closed cleanup, live child-turn Channel B streaming, and
+    first-party-only non-destructive Swarm board coordination auto-approval (`post_message`, `board_task_*`;
+    `swarm_close` remains approval-gated and restricted to coordinator/creator).
 
 ## 0.6.1 (2026-11-30)
 

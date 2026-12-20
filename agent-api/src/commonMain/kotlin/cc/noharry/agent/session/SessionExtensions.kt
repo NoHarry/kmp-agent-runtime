@@ -6,7 +6,6 @@ import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.model.ModelMessage
 
 /** Context supplied to a Ring-2 [CompletionHook] when a turn proposes to finish. */
-@ExperimentalAgentRuntimeApi
 data class CompletionCheckContext(
     val sessionId: SessionId,
     val turnId: TurnId,
@@ -24,12 +23,9 @@ data class CompletionCheckContext(
 }
 
 /** Verdict returned by a [CompletionHook]. Cannot override kernel obligations, deadlines, or cancellation. */
-@ExperimentalAgentRuntimeApi
 sealed interface CompletionDecision {
-    @ExperimentalAgentRuntimeApi
     data object Allow : CompletionDecision
 
-    @ExperimentalAgentRuntimeApi
     data class Challenge(val reason: String, val promptHint: String) : CompletionDecision {
         init {
             require(reason.isNotBlank()) { "Challenge reason must not be blank." }
@@ -37,7 +33,6 @@ sealed interface CompletionDecision {
         }
     }
 
-    @ExperimentalAgentRuntimeApi
     data class Reject(val reason: String) : CompletionDecision {
         init { require(reason.isNotBlank()) { "Reject reason must not be blank." } }
     }
@@ -49,13 +44,11 @@ sealed interface CompletionDecision {
  * Kernel precedence rule: a [CompletionHook] may challenge or reject completion, but can NEVER override
  * kernel-mandatory unresolved obligations, expired deadlines, or explicit turn interruption.
  */
-@ExperimentalAgentRuntimeApi
 fun interface CompletionHook {
     suspend fun check(context: CompletionCheckContext): CompletionDecision
 }
 
 /** Bounded request passed once at turn start to a Ring-2 [ContextContributor]. */
-@ExperimentalAgentRuntimeApi
 data class ContextContributionRequest(
     val sessionId: SessionId,
     val turnId: TurnId,
@@ -67,7 +60,6 @@ data class ContextContributionRequest(
 }
 
 /** Immutable prompt-prefix contribution snapshotted once at turn start for stable prompt caching. */
-@ExperimentalAgentRuntimeApi
 data class ContextContribution(
     val namespace: String,
     val systemBlocks: List<String> = emptyList(),
@@ -77,13 +69,11 @@ data class ContextContribution(
 }
 
 /** Supplies bounded prompt-prefix blocks or messages captured once at turn start. */
-@ExperimentalAgentRuntimeApi
 fun interface ContextContributor {
     suspend fun contribute(request: ContextContributionRequest): ContextContribution?
 }
 
 /** Input passed to a pluggable [CompactionStrategy] when history exceeds its configured budget. */
-@ExperimentalAgentRuntimeApi
 data class CompactionRequest(
     val sessionId: SessionId,
     val turnId: TurnId,
@@ -94,7 +84,6 @@ data class CompactionRequest(
 }
 
 /** Result returned by a [CompactionStrategy]; kernel falls back safely if strategy fails or breaks tool pairs. */
-@ExperimentalAgentRuntimeApi
 data class CompactionResult(
     val messages: List<ModelMessage>,
     val compactedCount: Int,
@@ -104,13 +93,11 @@ data class CompactionResult(
 }
 
 /** Pure strategy invoked when conversation history exceeds its budget, with safe kernel fallback. */
-@ExperimentalAgentRuntimeApi
 fun interface CompactionStrategy {
     suspend fun compact(request: CompactionRequest): CompactionResult
 }
 
 /** Durability tier requested by a Ring-2 [ExtensionContribution] commit. */
-@ExperimentalAgentRuntimeApi
 enum class ExtensionDurability {
     BUFFERED,
     BARRIER,
@@ -118,7 +105,6 @@ enum class ExtensionDurability {
 }
 
 /** One namespaced durable event carried inside an [ExtensionContribution]. */
-@ExperimentalAgentRuntimeApi
 data class ExtensionEventRecord(
     val namespace: String,
     val eventType: String,
@@ -133,7 +119,6 @@ data class ExtensionEventRecord(
 }
 
 /** Durable work item enqueued atomically alongside extension events. */
-@ExperimentalAgentRuntimeApi
 data class ExtensionWorkRequest(
     val deliveryId: String,
     val targetStream: String,
@@ -148,7 +133,6 @@ data class ExtensionWorkRequest(
 }
 
 /** Atomic Ring-2 extension mutation submitted exclusively through the kernel's `TreeCoordinator`. */
-@ExperimentalAgentRuntimeApi
 data class ExtensionContribution(
     val operationId: String,
     val streamId: String,

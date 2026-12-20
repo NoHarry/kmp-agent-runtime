@@ -33,10 +33,12 @@ internal object TurnStateMachine {
         return when (cmd) {
             is TurnCommand.Start -> onStart(state, cmd)
             is TurnCommand.ModelProduced -> onModelProduced(state, cmd)
-            is TurnCommand.ModelFailed -> onTerminalFailure(state, cmd.code, cmd.message, cmd.recoverable)
+            is TurnCommand.ModelFailed -> onModelFailed(state, cmd)
             is TurnCommand.ToolRequiresApproval -> onToolRequiresApproval(state, cmd)
             is TurnCommand.ApprovalResolved -> onApprovalResolved(state, cmd)
             is TurnCommand.ToolCompleted -> onToolCompleted(state, cmd)
+            is TurnCommand.ToolBatchCompleted -> onToolBatchCompleted(state, cmd)
+            is TurnCommand.ToolBatchSettled -> onToolBatchSettled(state, cmd)
             is TurnCommand.QuestionAsked -> onQuestionAsked(state, cmd)
             is TurnCommand.QuestionAnswered -> onQuestionAnswered(state, cmd)
             is TurnCommand.SteerQueued -> onSteerQueued(state, cmd)
@@ -54,18 +56,37 @@ internal object TurnStateMachine {
 
     private fun onModelProduced(state: TurnState, cmd: TurnCommand.ModelProduced): TurnDecision {
         if (state.interrupted) return onInterrupt(state, TurnCommand.InterruptRequested())
-        val updatedUsage = cmd.usage?.let { state.usage.plusUsage(it) } ?: state.usage
+        val base = if (state.pendingChallengeHints.isEmpty()) state else state.copy(pendingChallengeHints = emptyList())
+        val updatedUsage = cmd.usage?.let { base.usage.plusUsage(it) } ?: base.usage
         val usageEvents = if (cmd.usage != null || cmd.durationMillis != null) {
-            listOf(KernelEvent.UsageRecorded(state.turnId, cmd.usage ?: Usage(), false, state.round, cmd.durationMillis, cmd.firstEventMillis, cmd.modelId, "COMPLETED"))
+            listOf(KernelEvent.UsageRecorded(base.turnId, cmd.usage ?: Usage(), false, base.round, cmd.durationMillis, cmd.firstEventMillis, cmd.modelId, "COMPLETED"))
         } else emptyList()
-        if (cmd.toolCalls.isNotEmpty()) return scheduleToolCalls(state, cmd, updatedUsage, usageEvents)
-        val phase = if (state.pendingSteers.isNotEmpty()) MessagePhase.COMMENTARY else MessagePhase.FINAL
-        val assistantEv = KernelEvent.AssistantMessage(state.turnId, cmd.text, phase, cmd.reasoning, cmd.thinkingSignature)
-        if (state.pendingSteers.isNotEmpty()) {
-            return advanceRoundOrFail(state.copy(usage = updatedUsage, pendingSteers = emptyList()), usageEvents + assistantEv, DurabilityMode.NO_SYNC)
+        if (cmd.toolCalls.isNotEmpty()) return scheduleToolCalls(base, cmd, updatedUsage, usageEvents)
+        val phase = if (base.pendingSteers.isNotEmpty()) MessagePhase.COMMENTARY else MessagePhase.FINAL
+        val assistantEv = KernelEvent.AssistantMessage(base.turnId, cmd.text, phase, cmd.reasoning, cmd.thinkingSignature)
+        if (base.pendingSteers.isNotEmpty()) {
+            return advanceRoundOrFail(base.copy(usage = updatedUsage, pendingSteers = emptyList()), usageEvents + assistantEv, DurabilityMode.NO_SYNC)
         }
-        val verifying = state.copy(phase = TurnPhase.VERIFYING, proposedFinalText = cmd.text, usage = updatedUsage, roundToolBatchSize = 0)
-        return TurnDecision(verifying, DurabilityMode.NO_SYNC, usageEvents + assistantEv, listOf(TurnEffect.EvaluateCompletionHooks(cmd.text, state.round)))
+        val verifying = base.copy(phase = TurnPhase.VERIFYING, proposedFinalText = cmd.text, usage = updatedUsage, roundToolBatchSize = 0)
+        return TurnDecision(verifying, DurabilityMode.NO_SYNC, usageEvents + assistantEv, listOf(TurnEffect.EvaluateCompletionHooks(cmd.text, base.round)))
+    }
+
+    private fun onModelFailed(state: TurnState, cmd: TurnCommand.ModelFailed): TurnDecision {
+        if (cmd.code == RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED.wireCode && !state.contextOverflowRetried) {
+            val notice = KernelEvent.NoticeRecorded(
+                state.turnId,
+                NoticeKind.COMPACTION,
+                "Context window exceeded; forcing aggressive compaction and retrying round ${state.round}.",
+            )
+            val next = state.copy(phase = TurnPhase.RUNNING, contextOverflowRetried = true)
+            return TurnDecision(
+                next,
+                DurabilityMode.NO_SYNC,
+                listOf(notice),
+                listOf(TurnEffect.RunModelRound(state.round, forceAggressiveCompaction = true)),
+            )
+        }
+        return onTerminalFailure(state, cmd.code, cmd.message, cmd.recoverable)
     }
 
     private fun scheduleToolCalls(
@@ -74,17 +95,44 @@ internal object TurnStateMachine {
         updatedUsage: Usage,
         usageEvents: List<KernelEvent>,
     ): TurnDecision {
-        if (state.toolCallCount >= state.budget.maxToolCalls) {
+        val seenIds = HashSet<String>(cmd.toolCalls.size)
+        val dupId = cmd.toolCalls.firstOrNull { !seenIds.add(it.callId) }?.callId
+        if (dupId != null) {
+            val failed = onTerminalFailure(
+                state.copy(usage = updatedUsage), RuntimeErrorCode.PROVIDER_RESPONSE_MALFORMED.wireCode,
+                "Duplicate tool call id '$dupId' in model round.", recoverable = false,
+            )
+            return failed.copy(eventsToCommit = usageEvents + failed.eventsToCommit)
+        }
+        val remainingBudget = state.budget.maxToolCalls - state.toolCallCount
+        if (remainingBudget <= 0) {
             return onTerminalFailure(
                 state.copy(usage = updatedUsage), RuntimeErrorCode.MODEL_LOOP_BUDGET_EXCEEDED.wireCode,
                 "Exceeded maxToolCalls (${state.budget.maxToolCalls}).", recoverable = false,
             )
         }
-        val next = state.copy(
-            phase = TurnPhase.RUNNING, toolCallCount = state.toolCallCount + 1, roundToolBatchSize = cmd.toolCalls.size,
-            pendingToolQueue = cmd.toolCalls.drop(1), usage = updatedUsage,
-        )
-        return TurnDecision(next, DurabilityMode.NO_SYNC, usageEvents, listOf(TurnEffect.DispatchTool(cmd.toolCalls.first())))
+        val base = state.copy(phase = TurnPhase.RUNNING, roundToolBatchSize = cmd.toolCalls.size, usage = updatedUsage)
+        return dispatchNextToolStep(base, cmd.toolCalls, usageEvents, DurabilityMode.NO_SYNC)
+    }
+
+    private fun dispatchNextToolStep(
+        state: TurnState,
+        calls: List<PendingToolCall>,
+        events: List<KernelEvent>,
+        durability: DurabilityMode,
+    ): TurnDecision {
+        val remainingBudget = state.budget.maxToolCalls - state.toolCallCount
+        if (remainingBudget <= 0) {
+            val failed = onTerminalFailure(state, RuntimeErrorCode.MODEL_LOOP_BUDGET_EXCEEDED.wireCode, "Exceeded maxToolCalls (${state.budget.maxToolCalls}).", recoverable = false)
+            return failed.copy(eventsToCommit = events + failed.eventsToCommit)
+        }
+        if (calls.size == 1 || remainingBudget == 1) {
+            val next = state.copy(phase = TurnPhase.RUNNING, toolCallCount = state.toolCallCount + 1, pendingToolQueue = calls.drop(1))
+            return TurnDecision(next, durability, events, listOf(TurnEffect.DispatchTool(calls.first())))
+        }
+        val batchSize = minOf(calls.size, remainingBudget)
+        val next = state.copy(phase = TurnPhase.RUNNING, pendingToolQueue = calls.drop(batchSize))
+        return TurnDecision(next, durability, events, listOf(TurnEffect.DispatchToolBatch(calls.take(batchSize))))
     }
 
     private fun onToolRequiresApproval(state: TurnState, cmd: TurnCommand.ToolRequiresApproval): TurnDecision {
@@ -93,7 +141,10 @@ internal object TurnStateMachine {
             state.turnId, a.approvalId, a.call.callId, a.call.toolName, a.call.argumentsJson,
             a.domain, a.reason, a.frozen.digest, a.alwaysAsk, a.expiresAtEpochMillis,
         )
-        return TurnDecision(state.copy(phase = TurnPhase.WAITING_APPROVAL, activeApproval = a), DurabilityMode.BARRIER_SYNC, listOf(asked), listOf(TurnEffect.AwaitApproval(a)))
+        val nextCount = if (cmd.fromBatch) state.toolCallCount + 1 else state.toolCallCount
+        val nextQueue = if (cmd.remainingCalls.isNotEmpty()) cmd.remainingCalls + state.pendingToolQueue else state.pendingToolQueue
+        val next = state.copy(phase = TurnPhase.WAITING_APPROVAL, toolCallCount = nextCount, pendingToolQueue = nextQueue, activeApproval = a)
+        return TurnDecision(next, DurabilityMode.BARRIER_SYNC, listOf(asked), listOf(TurnEffect.AwaitApproval(a)))
     }
 
     private fun onApprovalResolved(state: TurnState, cmd: TurnCommand.ApprovalResolved): TurnDecision {
@@ -118,13 +169,38 @@ internal object TurnStateMachine {
     }
 
     private fun onToolCompleted(state: TurnState, cmd: TurnCommand.ToolCompleted): TurnDecision {
-        val resultEvent = KernelEvent.ToolResult(
-            state.turnId, cmd.callId, cmd.toolName, cmd.output, cmd.status,
-            cmd.errorCode, cmd.commitStatus, cmd.providerId, cmd.operationId,
-        )
-        val events = buildList { cmd.synthesizedStart?.let { add(synthesizedToolStart(state.turnId, it)) }; add(resultEvent) }
+        val events = toolResultEvents(state.turnId, cmd)
         val standaloneProposal = cmd.proposeTurnCompletion && state.roundToolBatchSize == 1 && state.pendingToolQueue.isEmpty()
         return continueAfterTool(state, events, DurabilityMode.NO_SYNC, standaloneProposal, cmd.proposedCompletionText)
+    }
+
+    private fun onToolBatchCompleted(state: TurnState, cmd: TurnCommand.ToolBatchCompleted): TurnDecision {
+        val events = cmd.results.flatMap { toolResultEvents(state.turnId, it) }
+        val nextQueue = if (cmd.remainingCalls.isNotEmpty()) cmd.remainingCalls + state.pendingToolQueue else state.pendingToolQueue
+        val next = state.copy(toolCallCount = state.toolCallCount + cmd.results.size, pendingToolQueue = nextQueue)
+        val last = cmd.results.lastOrNull()
+        val standaloneProposal = last != null && last.proposeTurnCompletion && state.roundToolBatchSize == 1 && nextQueue.isEmpty()
+        return continueAfterTool(next, events, DurabilityMode.NO_SYNC, standaloneProposal, last?.proposedCompletionText)
+    }
+
+    private fun onToolBatchSettled(state: TurnState, cmd: TurnCommand.ToolBatchSettled): TurnDecision {
+        val nextQueue = if (cmd.remainingCalls.isNotEmpty()) cmd.remainingCalls + state.pendingToolQueue else state.pendingToolQueue
+        val next = state.copy(toolCallCount = state.toolCallCount + cmd.settledCount, pendingToolQueue = nextQueue)
+        if (cmd.interrupted) return onInterrupt(next, TurnCommand.InterruptRequested(cmd.interruptReason ?: "Interrupted"))
+        if (cmd.budgetExpiredCode != null) {
+            return onTerminalFailure(next, cmd.budgetExpiredCode, cmd.budgetExpiredMessage ?: "Turn budget expired.", recoverable = false)
+        }
+        return continueAfterTool(next, emptyList(), DurabilityMode.NO_SYNC, proposeTurnCompletion = false, proposedCompletionText = null)
+    }
+
+    private fun toolResultEvents(turnId: TurnId, cmd: TurnCommand.ToolCompleted): List<KernelEvent> = buildList {
+        cmd.synthesizedStart?.let { add(synthesizedToolStart(turnId, it)) }
+        add(
+            KernelEvent.ToolResult(
+                turnId, cmd.callId, cmd.toolName, cmd.output, cmd.status,
+                cmd.errorCode, cmd.commitStatus, cmd.providerId, cmd.operationId,
+            ),
+        )
     }
 
     private fun synthesizedToolStart(turnId: TurnId, call: PendingToolCall): KernelEvent.ToolStarted =
@@ -142,14 +218,8 @@ internal object TurnStateMachine {
             val next = state.copy(phase = TurnPhase.TERMINAL, activeApproval = null, pendingToolQueue = emptyList(), finalStatus = TurnStatus.INTERRUPTED)
             return TurnDecision(next, DurabilityMode.BARRIER_SYNC, events + closeActiveApprovalEvent(state, "Interrupted") + finished, listOf(TurnEffect.Finalize(TurnStatus.INTERRUPTED, "")))
         }
-        val nextCall = state.pendingToolQueue.firstOrNull()
-        if (nextCall != null) {
-            if (state.toolCallCount >= state.budget.maxToolCalls) {
-                val failed = onTerminalFailure(state, RuntimeErrorCode.MODEL_LOOP_BUDGET_EXCEEDED.wireCode, "Exceeded maxToolCalls (${state.budget.maxToolCalls}).", recoverable = false)
-                return failed.copy(eventsToCommit = events + failed.eventsToCommit)
-            }
-            val next = state.copy(phase = TurnPhase.RUNNING, toolCallCount = state.toolCallCount + 1, pendingToolQueue = state.pendingToolQueue.drop(1))
-            return TurnDecision(next, durability, events, listOf(TurnEffect.DispatchTool(nextCall)))
+        if (state.pendingToolQueue.isNotEmpty()) {
+            return dispatchNextToolStep(state, state.pendingToolQueue, events, durability)
         }
         if (proposeTurnCompletion) {
             if (state.pendingSteers.isNotEmpty()) {
@@ -201,10 +271,12 @@ internal object TurnStateMachine {
         if (state.completionChallenges >= state.budget.maxCompletionChallenges) {
             return onTerminalFailure(state, "COMPLETION_REJECTED", challenge.reason, recoverable = false)
         }
-        val notice = KernelEvent.NoticeRecorded(state.turnId, NoticeKind.RETRY, challenge.reason)
+        val willAdvance = state.round < state.budget.maxRounds
+        val hint = challenge.promptHint.takeIf { willAdvance && it.isNotBlank() }
+        val notice = KernelEvent.NoticeRecorded(state.turnId, NoticeKind.RETRY, challenge.reason, modelPromptHint = hint)
         val next = state.copy(
             phase = TurnPhase.RUNNING, completionChallenges = state.completionChallenges + 1,
-            pendingChallengeHints = state.pendingChallengeHints + challenge.promptHint,
+            pendingChallengeHints = listOfNotNull(hint),
         )
         return advanceRoundOrFail(next, listOf(notice), DurabilityMode.NO_SYNC)
     }
@@ -222,7 +294,7 @@ internal object TurnStateMachine {
         val finished = finishEvent(state, TurnStatus.INTERRUPTED, state.proposedFinalText, error.code, error.message, true, RuntimeCompletionOutcome.BLOCKED)
         val next = state.copy(
             phase = TurnPhase.TERMINAL, interrupted = true, activeApproval = null, activeQuestionId = null,
-            pendingToolQueue = emptyList(), finalStatus = TurnStatus.INTERRUPTED, error = error,
+            pendingToolQueue = emptyList(), pendingChallengeHints = emptyList(), finalStatus = TurnStatus.INTERRUPTED, error = error,
         )
         return TurnDecision(next, DurabilityMode.BARRIER_SYNC, closeActiveApprovalEvent(state, cmd.reason) + finished, listOf(TurnEffect.Finalize(TurnStatus.INTERRUPTED, state.proposedFinalText, error)))
     }
@@ -238,7 +310,7 @@ internal object TurnStateMachine {
         val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, code, message, recoverable, RuntimeCompletionOutcome.FAILED, unresolvedCodes)
         val next = state.copy(
             phase = TurnPhase.TERMINAL, activeApproval = null, activeQuestionId = null,
-            pendingToolQueue = emptyList(), finalStatus = TurnStatus.FAILED, error = error,
+            pendingToolQueue = emptyList(), pendingChallengeHints = emptyList(), finalStatus = TurnStatus.FAILED, error = error,
         )
         return TurnDecision(next, DurabilityMode.BARRIER_SYNC, closeActiveApprovalEvent(state, message) + finished, listOf(TurnEffect.Finalize(TurnStatus.FAILED, state.proposedFinalText, error, unresolvedCodes)))
     }
@@ -252,7 +324,10 @@ internal object TurnStateMachine {
         if (state.round >= state.budget.maxRounds) {
             val err = TurnError(RuntimeErrorCode.MODEL_LOOP_BUDGET_EXCEEDED.wireCode, "Exceeded maxRounds (${state.budget.maxRounds}).", false)
             val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, err.code, err.message, outcome = RuntimeCompletionOutcome.FAILED)
-            val terminal = state.copy(phase = TurnPhase.TERMINAL, activeApproval = null, finalStatus = TurnStatus.FAILED, error = err)
+            val terminal = state.copy(
+                phase = TurnPhase.TERMINAL, activeApproval = null, pendingChallengeHints = emptyList(),
+                finalStatus = TurnStatus.FAILED, error = err,
+            )
             return TurnDecision(terminal, DurabilityMode.BARRIER_SYNC, events + closeActiveApprovalEvent(state, err.message) + finished, listOf(TurnEffect.Finalize(TurnStatus.FAILED, state.proposedFinalText, err)))
         }
         val nextRound = state.round + 1

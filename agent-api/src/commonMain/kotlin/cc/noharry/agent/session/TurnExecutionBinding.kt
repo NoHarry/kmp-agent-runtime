@@ -2,6 +2,7 @@
 
 package cc.noharry.agent.session
 
+import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.ItemStatus
 import cc.noharry.agent.TurnError
 import cc.noharry.agent.TurnStatus
@@ -14,14 +15,11 @@ import cc.noharry.agent.spi.model.ModelRef
 import cc.noharry.agent.spi.reliability.RuntimeCompletionSummary
 
 /** Deterministic decision returned by a host-supplied [ToolPolicyEvaluator] before tool execution. */
-@ExperimentalAgentRuntimeApi
 sealed interface ToolPolicyDecision {
     /** Allow tool execution immediately without interactive approval. */
-    @ExperimentalAgentRuntimeApi
     data object Allow : ToolPolicyDecision
 
     /** Pause the turn and request interactive approval before executing the tool. */
-    @ExperimentalAgentRuntimeApi
     data class Ask(
         val reason: String,
         val alwaysAsk: Boolean = false,
@@ -34,7 +32,6 @@ sealed interface ToolPolicyDecision {
     }
 
     /** Reject tool execution fail-closed before dispatch; never overridden by approval policy. */
-    @ExperimentalAgentRuntimeApi
     data class Deny(
         val reason: String,
         val code: String = DEFAULT_DENY_CODE,
@@ -55,7 +52,6 @@ sealed interface ToolPolicyDecision {
  *
  * Never bypassed by first-party trust defaults or `ApprovalPolicy.APPROVE_ALL`.
  */
-@ExperimentalAgentRuntimeApi
 fun interface ToolPolicyEvaluator {
     suspend fun evaluate(
         toolName: String,
@@ -67,7 +63,6 @@ fun interface ToolPolicyEvaluator {
 }
 
 /** Immutable outcome delivered to [TurnLifecycleHook.afterTurn] in `NonCancellable` cleanup. */
-@ExperimentalAgentRuntimeApi
 data class TurnLifecycleOutcome(
     val status: TurnStatus,
     val error: TurnError? = null,
@@ -80,8 +75,9 @@ data class TurnLifecycleOutcome(
  * Ring-1 guarantees [afterTurn] runs inside `NonCancellable` cleanup whenever [beforeTurn] completes,
  * even on turn failure, explicit interruption, or coroutine cancellation.
  */
-@ExperimentalAgentRuntimeApi
 interface TurnLifecycleHook {
+    suspend fun onTurnAdmitted(sessionId: SessionId, handle: TurnHandle) {}
+
     suspend fun beforeTurn(sessionId: SessionId, turnId: TurnId, interactive: Boolean) {}
 
     suspend fun afterTurn(sessionId: SessionId, turnId: TurnId, outcome: TurnLifecycleOutcome) {}
@@ -90,7 +86,6 @@ interface TurnLifecycleHook {
 }
 
 /** Canonical immutable summary of one completed or rejected tool invocation within a turn. */
-@ExperimentalAgentRuntimeApi
 data class ToolOutcomeEvent(
     val sessionId: SessionId,
     val turnId: TurnId,
@@ -116,7 +111,6 @@ data class ToolOutcomeEvent(
  * Turn-scoped observer invoked by Ring-1 after every tool outcome so Ring-2 hooks
  * (such as `CodingVerificationHook`) record evidence strictly isolated to a single turn.
  */
-@ExperimentalAgentRuntimeApi
 fun interface ToolOutcomeListener {
     suspend fun onToolOutcome(event: ToolOutcomeEvent)
 }
@@ -131,7 +125,6 @@ fun interface ToolOutcomeListener {
  *   [deadlineEpochMillis] specifies an already-computed absolute epoch deadline (when both are set, the earlier wins).
  * - [requestId] provides a deterministic caller-supplied idempotency key for turn admission.
  */
-@ExperimentalAgentRuntimeApi
 data class TurnExecutionBinding(
     val modelClient: ModelClient? = null,
     val modelRef: ModelRef? = null,
@@ -151,6 +144,7 @@ data class TurnExecutionBinding(
     val turnLifecycleHook: TurnLifecycleHook? = null,
     val toolOutcomeListener: ToolOutcomeListener? = null,
     val requestId: String? = null,
+    val approvalPolicy: ApprovalPolicy? = null,
 ) {
     init {
         require(providerConcurrency == null || providerConcurrency > 0) { "providerConcurrency must be positive." }

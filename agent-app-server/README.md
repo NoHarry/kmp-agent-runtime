@@ -1,10 +1,14 @@
 # Agent app server: a guide for hosts
 
-> **Experimental.** The app server and its protocol are modules of Android Agent Runtime, published as
+> **Experimental.** The app server and its protocol are modules of KMP Agent Runtime, published as
 > `cc.noharry:agent-app-server` and `cc.noharry:agent-app-protocol` and marked experimental: what this guide describes
 > can change in a minor release, and their entry points (`AppClient`, `AppServer`, `AppServerConfig`,
 > `AndroidAppServerHost`, `AppServerPlugin`) ask for an opt-in, `@ExperimentalAppServerApi`. Plugins also opt into
 > `@AppServerPluginApi` (see [Plugins](#plugins)). Built-in vendor model metadata ships in `cc.noharry:agent-models`.
+>
+> **Version note:** Published Gradle snippets below follow `RELEASED_VERSION` (`0.6.1`, the latest published release on
+> Maven Central) until `1.0.0` ships; to test the `1.0.0` KMP protocol v3 / `.flog` architecture on `main`, use
+> `1.0.0-SNAPSHOT` (via `./gradlew publishToMavenLocal`) or `includeBuild("../kmp-agent-runtime")`.
 
 ## What it is
 

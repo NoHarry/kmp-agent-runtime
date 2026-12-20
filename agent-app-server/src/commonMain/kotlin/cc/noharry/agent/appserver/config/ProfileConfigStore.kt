@@ -92,6 +92,7 @@ internal data class ServerConfigSnapshot(
     val shellEnabled: Boolean = true,
     val fileEditEnabled: Boolean = true,
     val reasoningEffort: String? = null,
+    val planMode: Boolean = false,
     val cliPin: CliPinSpec? = null,
     val preservedSections: Map<String, JsonElement> = emptyMap(),
 ) {
@@ -112,6 +113,7 @@ internal data class ServerConfigSnapshot(
         headerKeys = activeEndpoint.headers.keys.sorted(),
         cliPinned = cliPin != null,
         reasoningEffort = reasoningEffort,
+        planMode = planMode,
     )
 }
 
@@ -144,6 +146,7 @@ internal class ProfileConfigStore(
             "shellEnabled" -> cur.copy(shellEnabled = params.value.jsonPrimitive.booleanOrNull ?: error("Expected boolean."))
             "fileEditEnabled" -> cur.copy(fileEditEnabled = params.value.jsonPrimitive.booleanOrNull ?: error("Expected boolean."))
             "reasoning", "reasoningEffort" -> cur.copy(reasoningEffort = parseReasoningOption(params.value))
+            "planMode", "plan_mode" -> cur.copy(planMode = params.value.jsonPrimitive.booleanOrNull ?: error("Expected boolean."))
             else -> throw IllegalArgumentException("Unknown config option '${params.key}'.")
         }
         applyPinAndValidate(next.copy(revision = cur.revision + 1L))
@@ -264,6 +267,7 @@ internal class ProfileConfigStore(
         put("shellEnabled", snap.shellEnabled)
         put("fileEditEnabled", snap.fileEditEnabled)
         put("reasoningEffort", snap.reasoningEffort?.let(::JsonPrimitive) ?: JsonNull)
+        put("planMode", snap.planMode)
         putJsonObject("providers") {
             snap.providers.forEach { (id, p) ->
                 putJsonObject(id) {
@@ -323,6 +327,7 @@ internal class ProfileConfigStore(
             shellEnabled = obj["shellEnabled"]?.jsonPrimitive?.booleanOrNull ?: fallback.shellEnabled,
             fileEditEnabled = obj["fileEditEnabled"]?.jsonPrimitive?.booleanOrNull ?: fallback.fileEditEnabled,
             reasoningEffort = if ("reasoningEffort" in obj) parseReasoningOption(obj["reasoningEffort"]!!) else fallback.reasoningEffort,
+            planMode = obj["planMode"]?.jsonPrimitive?.booleanOrNull ?: fallback.planMode,
             preservedSections = preserved,
         )
     }
@@ -337,7 +342,7 @@ internal class ProfileConfigStore(
     internal companion object {
         val OWNED_TOP_LEVEL_KEYS: Set<String> = setOf(
             "activeProviderId", "baseUrl", "wire", "model", "apiKey", "headers",
-            "approvalMode", "sandboxMode", "shellEnabled", "fileEditEnabled", "reasoningEffort", "providers",
+            "approvalMode", "sandboxMode", "shellEnabled", "fileEditEnabled", "reasoningEffort", "planMode", "providers",
         )
 
         fun parseReasoningOption(value: JsonElement): String? = when (value) {

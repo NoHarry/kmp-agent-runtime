@@ -2,7 +2,6 @@ package cc.noharry.agent.store.file.engine
 
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.store.*
 import cc.noharry.agent.store.file.catalog.FlogCatalog
 import cc.noharry.agent.store.file.platform.*
@@ -21,7 +20,6 @@ import kotlinx.coroutines.withContext
  * for [TreeId.HOST], and a 100% disposable `cache/catalog.bin` snapshot never touched on the commit hot path.
  */
 @OptIn(ExperimentalAtomicApi::class)
-@ExperimentalAgentRuntimeApi
 class FlogSessionStore internal constructor(
     private val profileRoot: String,
     private val config: FlogConfig,

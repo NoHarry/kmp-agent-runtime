@@ -1,211 +1,134 @@
-# Android Agent Runtime
+# KMP Agent Runtime
 
-[![CI](https://github.com/NoHarry/android-agent-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/NoHarry/android-agent-runtime/actions/workflows/ci.yml)
+[![CI](https://github.com/NoHarry/kmp-agent-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/NoHarry/kmp-agent-runtime/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/cc.noharry/agent-runtime)](https://central.sonatype.com/namespace/cc.noharry)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Kotlin](https://img.shields.io/badge/kotlin-2.0%2B-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Android API](https://img.shields.io/badge/API-23%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions)
+[![Kotlin](https://img.shields.io/badge/kotlin-2.4-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Platforms](https://img.shields.io/badge/KMP-JVM%20%7C%20Android%2026%2B%20%7C%20iOS-3DDC84)](https://kotlinlang.org/docs/multiplatform.html)
 
 **English** | [中文](README.zh-CN.md)
 
-**An embeddable agent runtime (an agent harness) for Android and the JVM.** It runs a full agent loop inside your
-app's process: a sandboxed workspace the agent reads and writes, tools from your code and from MCP servers, skills
-and subagents, hooks and policy around every tool call, and durable sessions. Bring any OpenAI- or
-Anthropic-compatible model.
+**An embeddable Kotlin Multiplatform agent runtime (agent harness) for JVM, Android, and iOS.** It runs a full
+coroutine-native agent loop inside your app's process: durable `.flog` sessions with zero SQLite and zero custom
+cinterops, a sandboxed virtual workspace, first-party and remote MCP tools, skills, subagents and swarms, approval
+policies, context compaction, and multi-provider streaming model adapters.
 
 ## What you get
 
-- **The agent loop, on the device.** Native tool calling with streaming, thinking, prompt caching and server-side web
-  search where the provider has them; retries, budgets and conversation compaction that summarizes old turns.
-- **A sandboxed workspace.** A virtual file system the agent works in; mount app directories, assets, in-memory
-  sources or a folder the user picks (SAF). Nothing outside what you mount is reachable.
-- **Tools.** Plain Kotlin functions (`functionTools`), any `ToolProvider`, and remote MCP servers over Streamable HTTP
-  (`McpHttpClient`, built in). With many tools the agent searches for the right ones instead of seeing them all.
-- **Skills, AGENTS.md and subagents.** Skills load on demand; the agent can delegate to child agents and wait for them.
-- **Control.** Hooks before and after tool calls, a policy engine, confirmation for network and side-effecting
-  actions, and a per-provider concurrency limit.
-- **Durable conversations.** One SQLite `log.db` per storage root holds each thread's append-only log, attachments
-  and rebuildable projections; model history, items, usage and recovery read the same records.
-- **Optional modules.** Operate other apps' screens through accessibility (Android Use), run sandboxed JavaScript
-  that calls tools, or connect to other agents through A2A.
+- **Pure-KMP Ring-1 microkernel (`:agent-api`, `:agent-runtime`).** Coroutine-native `AgentRuntime` / `AgentSession` /
+  `TurnHandle` contracts with streaming, thinking, bounded parallel read-only tool execution, prompt caching, automatic
+  context-overflow compaction retry, hooks, budgets, and per-provider concurrency limits.
+- **Zero-SQLite durable sessions (`:agent-store`).** Pure-Kotlin `.flog` binary frame engine (`FlogSessionStore`) with
+  CRC32C frame integrity, CAS blob staging, per-tree locking, and crash-safe tail recovery — plus `MemorySessionStore`
+  for ephemeral runs and tests.
+- **Standalone model adapters (`:agent-models`).** 9 wire protocols (OpenAI Chat & Responses, Anthropic Messages,
+  Google Generative AI & Vertex, Azure OpenAI, Codex Responses, Bedrock Converse Stream with pure-KMP SigV4) and 40+
+  built-in vendor definitions with strict origin-scoped credential isolation.
+- **Composable Ring-2 capabilities (`:agent-kit`).** MCP `2026-07-28` & Legacy `2025` (Streamable HTTP, OAuth 2.1,
+  Elicitation, Tasks), VFS/SAF workspace & Myers unified diff, coding harness verification, subagents and shared-board
+  Swarm coordination, Markdown memory, tiered compaction, ACP, A2A (`compileOnly` official SDK), Android Use, and
+  QuickJS (`compileOnly` Zipline).
+- **Decoupled App Server (`:agent-app-protocol`, `:agent-app-server`, experimental).** JSON-RPC v3 server/client
+  (`AppServer`, `AppClient`, `{Jvm,Android,Ios}AppServerHost`), plugin kernel, multi-layer permission intersection,
+  Plan Mode, parent-proxied approvals/questions, and dual-channel streaming.
+
+## Modules (8 published coordinates, 36 Maven Central artifacts)
+
+| Module | Role |
+|---|---|
+| `cc.noharry:agent-bom` | Version alignment BOM for all 7 KMP libraries |
+| `cc.noharry:agent-api` | Stable coroutine-native `AgentRuntime` / `AgentSession` / `TurnHandle` contracts & SPIs |
+| `cc.noharry:agent-store` | `SessionStore` SPI, `MemorySessionStore`, and pure-Kotlin `.flog` `FlogSessionStore` |
+| `cc.noharry:agent-runtime` | Pure-`commonMain` Ring-1 runtime (`DefaultAgentRuntime`, `RuntimeConfig`) |
+| `cc.noharry:agent-models` | Standalone KMP wire adapters & embedded vendor catalog |
+| `cc.noharry:agent-kit` | Ring-2 capabilities (MCP, VFS, coding, subagents/swarm, compaction, ACP, A2A, Android Use) |
+| `cc.noharry:agent-app-protocol` | Experimental JSON-RPC v3 protocol & `AppClient` |
+| `cc.noharry:agent-app-server` | Experimental `AppServer`, `AppServerPlugin` kernel & platform hosts |
+
+Each KMP library publishes root metadata plus `-jvm`, `-android`, `-iosarm64`, and `-iossimulatorarm64` artifacts
+(35 KMP + 1 BOM = 36 coordinates, all built natively on Linux and macOS).
 
 ## Install
 
-```kotlin
-dependencies {
-    implementation(platform("cc.noharry:agent-bom:0.6.1"))
-    implementation("cc.noharry:agent-runtime-android") // an Android app
-    // implementation("cc.noharry:agent-runtime")      // the JVM: a server, a desktop tool, tests
-}
-```
-
-Kotlin 2.0 or later (the artifacts are built at language level 2.1), JDK 17, Android `minSdk` 23. The workspace and
-the event log use `java.nio.file`, which Android has from API 26: below that, enable core library desugaring with
-`com.android.tools:desugar_jdk_libs_nio` 2.1.5 or later (as `samples/quickstart-android` does).
-
-Version 0.6.1 is available on Maven Central. Upgrading from 0.5 discards pre-0.6 conversation history. See the
-[migration guide](docs/design/log-as-source-migration.md) and the changelog for [0.6.1](CHANGELOG.md#061-2026-11-30) and
-[0.6.0](CHANGELOG.md#060-2026-11-28).
-
-## Quickstart (Android)
-
-```kotlin
-val tools = functionTools("device") {
-    tool("device_info", "The phone or tablet this app runs on.", readOnly = true) {
-        "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
-    }
-}
-
-scope.launch {
-    // Off the main thread: the first build in a process opens the SQLite conversation store (and cleans up pre-0.6
-    // files on first upgrade); build() on the main thread refuses to.
-    val runtime = AndroidAgentRuntime.builder(context) // workspace and default SQLite conversation log store
-        .model(OpenAiModelClient({ apiKey }, model = "gpt-4o-mini", stream = true))
-        .tools(tools)
-        .buildAsync()
-    runtime.startThread().runStreamed("What device am I on?")
-        .collect { event -> if (event is ThreadEvent.ItemDelta) answer.append(event.text) }
-}
-```
-
-Use `thread.run(text)` for a complete `TurnResult`, or `runStreamed` for eight event types. Each item has a stable
-id, and `ItemCompleted` includes its full content. An `Approval` item waits in the same stream until `approve()` or
-`deny()`; `ask` finishes with `WAITING_FOR_ANSWER`, and the next turn supplies the answer. `thread.steer(text)` adds
-input while a turn runs; `thread.interrupt()` cancels it. On the JVM, explicitly configure either `.storage(directory)`
-(which requires adding `runtimeOnly("org.xerial:sqlite-jdbc:<version>")` on your classpath; `agent-runtime` does not
-bundle a JDBC driver) to persist and restore model history and `thread.items()` across restarts, or `.inMemory()` for
-ephemeral storage (retains up to 16 idle threads with LRU eviction). Android configures private SQLite storage
-automatically (`noBackupFilesDir/agent-runtime/conversations/log.db`). Live and saved item
-views hide registered credentials and credential-like values; the person's names, phone numbers and coordinates stay.
-
-Keep API keys off the device in a real app: point `baseUrl` at your own backend.
-
-## Quickstart (JVM, with an MCP server)
-
-```kotlin
-val deepWiki = McpToolProvider(
-    McpHttpClient("https://mcp.deepwiki.com/mcp", headers = { emptyMap() }, http = OkHttpHttpTransport(),
-        clientName = "my-app", clientVersion = "1.0"),
-    serverId = "deepwiki",
-)
-
-val runtime = AgentRuntime.builder()
-    // Explicitly choose .storage(File("agent-store")) (needs org.xerial:sqlite-jdbc) or .inMemory().
-    .inMemory()
-    // Any OpenAI-compatible endpoint: pass its baseUrl. AnthropicModelClient speaks the Messages API.
-    .model(OpenAiModelClient({ System.getenv("API_KEY") }, model = "gpt-4o-mini", stream = true))
-    .tools(deepWiki)
-    .workspaceRoot(File("agent-workspace"))
-    .build()
-```
-
-The [samples](samples) run as they are: `AGENT_API_KEY=… ./gradlew :samples:quickstart-jvm:run --args="…"`, and
-`samples/quickstart-android` is a one-screen app. `./gradlew :samples:extensions:run` needs no key or network: a model
-of your own (a scripted one standing in for an on-device model), tools from your code, and a hook that refuses a call.
-
-## Modules
-
-| Artifact | What it is |
-|---|---|
-| `agent-runtime` | The runtime and host facade (plain JVM): `AgentRuntimeBuilder`, OpenAI- and Anthropic-compatible model clients, MCP, `functionTools`, skills, subagents, sessions and memory, web search and fetch, hooks and policy, and the workspace's virtual file system |
-| `agent-runtime-android` | The Android layer: `AndroidAgentRuntime.builder(context)`, the platform SQLite conversation log store, and mounting a folder the user picks through the Storage Access Framework |
-| `agent-api` | Android-neutral Thread / Turn / Item contracts and stable model, tool, hook and event-log extension interfaces |
-| `agent-exec-js` | Optional: `exec_js`, sandboxed JavaScript (QuickJS through Zipline) that can call tools; the app server's scripts (plugin packages' tools written in JavaScript) need it too |
-| `agent-android-use` | Optional: observe and operate the screen through an accessibility service; with the app server, also its plugin (`android-use`), loaded by default |
-| `agent-a2a` | Optional (plain JVM): delegate tasks to remote A2A agents, and expose the agent as a local A2A endpoint. Two clients: a direct JSON-RPC/SSE one speaking A2A 0.3, and one over the official A2A Java SDK speaking A2A 1.0, whose SDK the app adds ([below](#the-official-a2a-client)) |
-| `agent-acp` | Optional (plain JVM): serve the agent's threads over the Agent Client Protocol (ACP) to editors and other ACP clients, on stdio or any stream |
-| `agent-bom` | One version for all of the above and the app server's three artifacts below |
-
-An Android app depends on `agent-runtime-android`; a server, desktop tool or test uses `agent-runtime`. Optional
-modules depend at most on `agent-api`. The loop implementation is internal to `agent-runtime`; `samples/minimal`
-shows a host with only a model.
-
-**The app server** (experimental) makes an Android app an agent: one runtime behind a JSON-RPC protocol of threads,
-turns and items, which every front end reaches as a client, and a plugin kernel the rest comes through. Its guide for
-hosts is [agent-app-server/README.md](agent-app-server/README.md); `samples/agent-app-sample*` are four apps on it.
-
-| Artifact | What it is |
-|---|---|
-| `agent-app-protocol` | The protocol (plain JVM): requests, notifications and approvals over threads, turns and items, the state a front end renders, and its client (`ServerClient`) |
-| `agent-app-server` | The server (Android): sessions, models, MCP, skills, subagents and usage behind the protocol, the plugin kernel (`AppServerPlugin`, `PluginHost`) and plugin packages a person installs; a host installs it with an `AppServerConfig` |
-| `agent-app-models` | Optional (Android): the model services' plugin, loaded by default once on the classpath: DeepSeek (with its balance, search and relay check), OpenAI, Anthropic, Google Gemini, xAI, OpenRouter, Groq, Moonshot (Kimi), Zhipu (GLM), Alibaba Cloud Model Studio (Qwen), Volcengine Ark (Doubao), MiniMax and SiliconFlow: where each is reached, its models' facts and prices, how its failures read |
-
-The core speaks the wire protocols (OpenAI Chat Completions and Responses, the Anthropic Messages API) and knows no
-service: with it alone a profile reaches any compatible service, with conservative defaults. The server loads
-the plugins from `agent-app-models` and `agent-android-use` when the app depends on those modules. The screen
-tools also work with the runtime alone. Hosts write their own plugins using `AppServerPlugin`.
-Bothy's first-party plugins (cards, drawn pages, memory, pictures, plans, A2A and device tools) are source
-modules of the [Bothy](https://github.com/NoHarry/bothy) app, built into it rather than published as Maven artifacts,
-so they change without a release of this one; their source is published with Bothy's next release.
-The core names no plugin's package and no model service, and carries none of the runtime modules only a plugin brings
-(`agent-a2a`, `agent-android-use`, `agent-app-models`;
-`checkAppServerLayering`, part of `ciCheck`).
-
-### The official A2A client
-
-`agent-a2a` is compiled against the official A2A Java SDK 1.1.0.Final without carrying it, so the direct client
-(`DirectA2aClientModule`) needs nothing more. An app that uses `OfficialA2aClientModule` adds the SDK, without its
-`a2a-java-sdk-common` (`agent-a2a` has its own copy, which Android accepts); on Android the SDK's jakarta jars carry the
-same notice files, of which the app keeps one:
+> **Release status:** The latest published Maven Central release is `0.6.1` (legacy 0.x API). The `1.0.0` pure-KMP
+> architecture lives on `main` as `1.0.0-SNAPSHOT` — publish locally with `./gradlew publishToMavenLocal` or consume
+> via `includeBuild("../kmp-agent-runtime")` until `1.0.0` ships to Maven Central. See [CHANGELOG.md](CHANGELOG.md).
 
 ```kotlin
 dependencies {
-    implementation("cc.noharry:agent-a2a")
-    implementation("org.a2aproject.sdk:a2a-java-sdk-client:1.1.0.Final") {
-        exclude(group = "org.a2aproject.sdk", module = "a2a-java-sdk-common")
-    }
-    implementation("org.a2aproject.sdk:a2a-java-sdk-http-client-android:1.1.0.Final") {
-        exclude(group = "org.a2aproject.sdk", module = "a2a-java-sdk-common")
-    }
-}
-
-android {
-    packaging { resources.pickFirsts += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/beans.xml") }
+    implementation(platform("cc.noharry:agent-bom:1.0.0-SNAPSHOT"))
+    implementation("cc.noharry:agent-runtime") // JVM, Android (minSdk 26+), iOS
+    implementation("cc.noharry:agent-models")  // OpenAI, Anthropic, Gemini, Bedrock, ...
+    // implementation("cc.noharry:agent-kit")  // optional: MCP, VFS, Swarm, ACP, Android Use
 }
 ```
 
-Without the SDK, `OfficialA2aClientModule()` throws an `IllegalStateException` naming these artifacts, and a release
-shrunk by R8 that names it does not build. The SDK's R8 rules come in `agent-a2a`'s jar. Below Android 7.0 the SDK
-needs core library desugaring, as the runtime does below 8.0.
+Requirements: **Kotlin 2.4+**, **JDK 17**, **Android `minSdk = 26`** (no `coreLibraryDesugaring` needed).
 
-## API stability
+## Quick start
 
-Starting with 0.5.0, the Thread / Turn / Item API and the main extension interfaces in `cc.noharry.agent.spi` are
-stable. Advanced diagnostic and tuning APIs remain experimental. The [changelog](CHANGELOG.md) records migrations.
+```kotlin
+import cc.noharry.agent.TurnInput
+import cc.noharry.agent.model.OpenAiModelClient
+import cc.noharry.agent.runtime.DefaultAgentRuntime
+import cc.noharry.agent.runtime.RuntimeConfig
+import cc.noharry.agent.session.TurnEvent
+import cc.noharry.agent.store.file.engine.FlogSessionStore
+import kotlinx.coroutines.runBlocking
 
-- Declarations marked `@ExperimentalAgentRuntimeApi` or `@ExperimentalA2aClientApi` are the likeliest to change, and
-  ask for an opt-in (without one, the runtime's are a compile error and the A2A client's a warning).
-- The app server's artifacts (`agent-app-protocol`, `agent-app-server`, `agent-app-models`) are experimental as a whole; their entry points
-  (`ServerClient`, `AppServer`, `AppServerConfig`, `AppServerPlugin`) carry `@ExperimentalAppServerApi`, whose opt-in,
-  without one, is a warning.
-- Declarations marked `@InternalAgentRuntimeApi` are not API: they are there for the runtime's own modules and tests,
-  and may change or go in any release.
-- The public API of every module is recorded in its `api/*.api`, which CI compares with the code, so no change to it
-  goes unnoticed.
+fun main() = runBlocking {
+    val store = FlogSessionStore("./agent-sessions") // or MemorySessionStore()
+    val runtime = DefaultAgentRuntime(
+        store = store,
+        config = RuntimeConfig(
+            modelClient = OpenAiModelClient(
+                apiKeyProvider = { System.getenv("OPENAI_API_KEY") ?: error("Set OPENAI_API_KEY") },
+                model = "gpt-4o-mini",
+                stream = true,
+            ),
+        ),
+    )
+    try {
+        val session = runtime.createSession()
+        session.startTurn(TurnInput.text("Summarize this runtime in one sentence.")).events.collect { event ->
+            if (event is TurnEvent.ItemDelta && event.itemId.value.endsWith(".msg")) {
+                print(event.text)
+            }
+        }
+    } finally {
+        runtime.shutdown()
+        store.close()
+    }
+}
+```
 
-Security reports: see [SECURITY.md](SECURITY.md).
+See runnable samples in `samples/`: `minimal`, `quickstart-jvm`, `quickstart-android`, `extensions`, `acp-jvm`,
+`bench-jvm`, and the `agent-app-sample*` host apps (documented in [agent-app-server/README.md](agent-app-server/README.md)).
 
 ## Building from source
 
-To try changes not yet released, clone this repository next to your project and let Gradle build it from source; the
-same coordinates resolve to it:
+Clone this repository next to your project and let Gradle resolve `cc.noharry:agent-*` from source:
 
 ```kotlin
 // settings.gradle.kts of your project
-includeBuild("../android-agent-runtime")
+includeBuild("../kmp-agent-runtime")
 ```
+
+To run the full CI suite (source rules, layering, doc parity, ABI validation, JVM/Android/iOS KLIBs, unit tests, and
+samples):
+
+```bash
+./gradlew ciCheck
+cd tools && python3 -m unittest discover -s tests
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Showcase
 
-[Bothy](https://github.com/NoHarry/bothy) is a tablet-first demo built on this runtime: a floating voice assistant,
-public MCP servers, plans that watch a server's state, generative UI, and a simulated car head unit to drive.
-
-## Building
-
-JDK 17 and the Android SDK. `./gradlew ciCheck` runs what CI runs: the source rules, the API compatibility check, the
-Android API level checks and lint, every unit test and the sample builds. See [CONTRIBUTING.md](CONTRIBUTING.md).
+[Bothy](https://github.com/NoHarry/bothy) is a multi-platform open-source agent assistant (Desktop TUI/GUI, Android,
+and iOS) built directly on KMP Agent Runtime 1.0.
 
 ## License
 
-[MIT](LICENSE). Third-party code and native libraries keep their own licenses; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). Third-party code keeps its own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

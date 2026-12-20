@@ -51,7 +51,6 @@ import kotlinx.coroutines.flow.Flow
  * Zero blocking primitives (`runBlocking`/`Thread`/`CountDownLatch`/`Executors`), zero `java.io.File`,
  * zero SQLite/MCP/VFS/Coding/Board/Memory/Swarm coupling.
  */
-@ExperimentalAgentRuntimeApi
 class DefaultAgentRuntime(
     val store: SessionStore,
     val config: RuntimeConfig,

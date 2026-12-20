@@ -4,12 +4,11 @@ package cc.noharry.agent.store
 
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.UseSerializers
 
 /** Event to append atomically as part of a [SessionChange]. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class PendingEvent(
     val streamId: StreamId,
     val type: String,
@@ -25,7 +24,7 @@ data class PendingEvent(
 }
 
 /** Durable event committed to [streamId]. Sequence numbers ([seq]) are 1-based and contiguous (`0L` = empty). */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class StoredEvent(
     val streamId: StreamId,
     val seq: Long,
@@ -44,7 +43,7 @@ data class StoredEvent(
 }
 
 /** Opaque handle to a published binary object within a tree stream. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class ObjectRef(
     val objectId: ObjectId,
     val length: Long,
@@ -59,14 +58,12 @@ data class ObjectRef(
 }
 
 /** Binary object publication attached to a [SessionChange]: either inline bytes or previously staged chunks. */
-@ExperimentalAgentRuntimeApi
 sealed interface PendingObject {
     val objectId: ObjectId
     val streamId: StreamId
     val mediaType: String
     val expectedSha256: String?
 
-    @ExperimentalAgentRuntimeApi
     class Inline(
         override val objectId: ObjectId,
         override val streamId: StreamId,
@@ -87,7 +84,6 @@ sealed interface PendingObject {
             listOf(objectId, streamId, mediaType, expectedSha256).hashCode() * 31 + bytes.contentHashCode()
     }
 
-    @ExperimentalAgentRuntimeApi
     data class Staged(
         override val objectId: ObjectId,
         override val streamId: StreamId,
@@ -103,11 +99,11 @@ sealed interface PendingObject {
     }
 }
 
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 enum class WorkStatus { PENDING, CLAIMED, CONSUMED, COMPLETED, CANCELLED }
 
 /** Durable work or delivery item queued inside a tree or host store. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class WorkItem(
     val deliveryId: DeliveryId,
     val treeId: TreeId,
@@ -122,12 +118,12 @@ data class WorkItem(
 )
 
 /** Atomic state transition on a [WorkItem] included in a [SessionChange]. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 sealed interface WorkChange {
     val deliveryId: DeliveryId
     val recordedAtEpochMillis: Long
 
-    @ExperimentalAgentRuntimeApi @Serializable
+    @Serializable
     data class Enqueue(
         override val deliveryId: DeliveryId,
         val targetStreamId: StreamId,
@@ -138,7 +134,7 @@ sealed interface WorkChange {
         init { require(kind.isNotBlank()) { "WorkChange.Enqueue kind must not be blank." } }
     }
 
-    @ExperimentalAgentRuntimeApi @Serializable
+    @Serializable
     data class Claim(
         override val deliveryId: DeliveryId,
         val claimToken: String,
@@ -151,21 +147,21 @@ sealed interface WorkChange {
         }
     }
 
-    @ExperimentalAgentRuntimeApi @Serializable
+    @Serializable
     data class Consume(
         override val deliveryId: DeliveryId,
         val claimToken: String? = null,
         override val recordedAtEpochMillis: Long,
     ) : WorkChange
 
-    @ExperimentalAgentRuntimeApi @Serializable
+    @Serializable
     data class Complete(
         override val deliveryId: DeliveryId,
         val claimToken: String? = null,
         override val recordedAtEpochMillis: Long,
     ) : WorkChange
 
-    @ExperimentalAgentRuntimeApi @Serializable
+    @Serializable
     data class Cancel(
         override val deliveryId: DeliveryId,
         val reason: String? = null,
@@ -174,7 +170,7 @@ sealed interface WorkChange {
 }
 
 /** Authoritative persisted metadata record for a session within a tree. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class SessionSummaryRecord(
     val sessionId: SessionId,
     val treeId: TreeId,
@@ -192,7 +188,7 @@ data class SessionSummaryRecord(
 )
 
 /** Child or secondary session metadata created atomically during a [SessionChange] commit. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class NewSessionSummary(
     val sessionId: SessionId,
     val parentSessionId: SessionId? = null,
@@ -205,7 +201,7 @@ data class NewSessionSummary(
 )
 
 /** Authoritative metadata mutation applied atomically on commit (user titles outrank auto-generated titles). */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class SummaryPatch(
     val sessionId: SessionId? = null,
     val alias: String? = null,
@@ -220,7 +216,6 @@ data class SummaryPatch(
 )
 
 /** Filter and deterministic keyset pagination query for [SessionStore.listSessions]. */
-@ExperimentalAgentRuntimeApi
 data class SessionQuery(
     val workspaceId: String? = null,
     val treeId: TreeId? = null,
@@ -240,7 +235,6 @@ data class SessionQuery(
 }
 
 /** One page of [SessionSummaryRecord] entries with explicit [partial] catalog coverage flag. */
-@ExperimentalAgentRuntimeApi
 data class SessionPage(
     val items: List<SessionSummaryRecord>,
     val nextCursor: String? = null,

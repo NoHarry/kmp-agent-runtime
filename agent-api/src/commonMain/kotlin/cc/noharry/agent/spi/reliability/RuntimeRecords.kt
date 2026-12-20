@@ -4,7 +4,6 @@ package cc.noharry.agent.spi.reliability
 
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 
-@ExperimentalAgentRuntimeApi
 enum class RuntimeRunStatus {
     CREATED,
     QUEUED,
@@ -43,7 +42,6 @@ data class RuntimeHandoff(
     val doNotRepeat: List<String> = emptyList(),
 )
 
-@ExperimentalAgentRuntimeApi
 enum class RuntimeCompletionOutcome {
     SUCCEEDED,
     PARTIAL,
@@ -53,7 +51,6 @@ enum class RuntimeCompletionOutcome {
 }
 
 /** Bounded, metadata-only completion projection. Missing persisted fields decode as UNKNOWN. */
-@ExperimentalAgentRuntimeApi
 data class RuntimeCompletionSummary(
     val outcome: RuntimeCompletionOutcome = RuntimeCompletionOutcome.UNKNOWN,
     val requiredTotal: Int = 0,

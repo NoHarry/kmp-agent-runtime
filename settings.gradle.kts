@@ -25,7 +25,7 @@ if (providers.gradleProperty("samplesFromMavenLocal").orNull.let { it != null &&
     }
 }
 
-rootProject.name = "android-agent-runtime"
+rootProject.name = "kmp-agent-runtime"
 
 // Locked 8 published modules (7 KMP libraries + 1 BOM):
 // 1. Android-neutral conversation contracts and extension SPIs.

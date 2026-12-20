@@ -260,6 +260,7 @@ internal class AppServerSwarmHost(
             fileEditEnabled = auth.allowFileEdit && policy.allowWrite,
             allowedTools = PermissionIntersector.intersectToolAllowLists(base.allowedTools, policyAllow),
             deniedTools = PermissionIntersector.unionToolDenyLists(base.deniedTools, policy.deniedTools),
+            parentProxiedApproval = true,
         )
     }
 

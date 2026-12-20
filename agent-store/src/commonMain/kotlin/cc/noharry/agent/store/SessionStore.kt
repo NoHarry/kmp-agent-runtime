@@ -4,12 +4,10 @@ package cc.noharry.agent.store
 
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.UseSerializers
 
 /** Parameters for creating a new session tree and its root session summary. */
-@ExperimentalAgentRuntimeApi
 data class CreateTreeRequest(
     val treeId: TreeId,
     val rootSessionId: SessionId,
@@ -26,32 +24,29 @@ data class CreateTreeRequest(
     }
 }
 
-@ExperimentalAgentRuntimeApi
 sealed interface CreateTreeResult {
-    @ExperimentalAgentRuntimeApi data class Created(val summary: SessionSummaryRecord) : CreateTreeResult
-    @ExperimentalAgentRuntimeApi data class AlreadyExists(val treeId: TreeId) : CreateTreeResult
-    @ExperimentalAgentRuntimeApi data class Tombstoned(val treeId: TreeId) : CreateTreeResult
-    @ExperimentalAgentRuntimeApi data class Conflict(val reason: String) : CreateTreeResult
+    data class Created(val summary: SessionSummaryRecord) : CreateTreeResult
+    data class AlreadyExists(val treeId: TreeId) : CreateTreeResult
+    data class Tombstoned(val treeId: TreeId) : CreateTreeResult
+    data class Conflict(val reason: String) : CreateTreeResult
 }
 
 /** Active-only exclusive ownership lease over a session tree, fenced by monotonic [epoch]. */
-@ExperimentalAgentRuntimeApi
 interface TreeLease {
     val treeId: TreeId
     val epoch: Long
     suspend fun release()
 }
 
-@ExperimentalAgentRuntimeApi
 sealed interface AcquireResult {
-    @ExperimentalAgentRuntimeApi data class Acquired(val lease: TreeLease) : AcquireResult
-    @ExperimentalAgentRuntimeApi data class Busy(val holderHint: String? = null) : AcquireResult
-    @ExperimentalAgentRuntimeApi data object Deleted : AcquireResult
-    @ExperimentalAgentRuntimeApi data class Corrupt(val reason: String) : AcquireResult
+    data class Acquired(val lease: TreeLease) : AcquireResult
+    data class Busy(val holderHint: String? = null) : AcquireResult
+    data object Deleted : AcquireResult
+    data class Corrupt(val reason: String) : AcquireResult
 }
 
 /** Durable idempotency receipt persisted atomically alongside a committed [SessionChange]. */
-@ExperimentalAgentRuntimeApi @Serializable
+@Serializable
 data class OperationReceipt(
     val operationId: OperationId,
     val inputDigest: String,
@@ -63,7 +58,6 @@ data class OperationReceipt(
 )
 
 /** One atomic storage transaction applied to a tree or host stream. */
-@ExperimentalAgentRuntimeApi
 data class SessionChange(
     val operationId: OperationId,
     val inputDigest: String,
@@ -79,41 +73,37 @@ data class SessionChange(
     init { require(inputDigest.isNotBlank()) { "inputDigest must not be blank." } }
 }
 
-@ExperimentalAgentRuntimeApi
 sealed interface CommitResult {
-    @ExperimentalAgentRuntimeApi data class Committed(
+    data class Committed(
         val treeRevision: Long,
         val assignedSeqs: Map<StreamId, Long>,
         val receipt: OperationReceipt,
     ) : CommitResult
-    @ExperimentalAgentRuntimeApi data class Duplicate(val receipt: OperationReceipt) : CommitResult
-    @ExperimentalAgentRuntimeApi data class Conflict(val reason: String) : CommitResult
-    @ExperimentalAgentRuntimeApi data class StaleEpoch(val currentEpoch: Long) : CommitResult
-    @ExperimentalAgentRuntimeApi data object StoreBusy : CommitResult
-    @ExperimentalAgentRuntimeApi data class Corrupt(val reason: String) : CommitResult
+    data class Duplicate(val receipt: OperationReceipt) : CommitResult
+    data class Conflict(val reason: String) : CommitResult
+    data class StaleEpoch(val currentEpoch: Long) : CommitResult
+    data object StoreBusy : CommitResult
+    data class Corrupt(val reason: String) : CommitResult
 }
 
-@ExperimentalAgentRuntimeApi
 sealed interface StageChunkResult {
-    @ExperimentalAgentRuntimeApi data class Staged(val objectId: ObjectId, val chunkIndex: Int, val byteCount: Int) : StageChunkResult
-    @ExperimentalAgentRuntimeApi data class StaleEpoch(val currentEpoch: Long) : StageChunkResult
-    @ExperimentalAgentRuntimeApi data class Conflict(val reason: String) : StageChunkResult
-    @ExperimentalAgentRuntimeApi data class Corrupt(val reason: String) : StageChunkResult
+    data class Staged(val objectId: ObjectId, val chunkIndex: Int, val byteCount: Int) : StageChunkResult
+    data class StaleEpoch(val currentEpoch: Long) : StageChunkResult
+    data class Conflict(val reason: String) : StageChunkResult
+    data class Corrupt(val reason: String) : StageChunkResult
 }
 
-@ExperimentalAgentRuntimeApi
 sealed interface DeleteTreeResult {
-    @ExperimentalAgentRuntimeApi data class Deleted(val treeId: TreeId) : DeleteTreeResult
-    @ExperimentalAgentRuntimeApi data object NotFound : DeleteTreeResult
-    @ExperimentalAgentRuntimeApi data class StaleEpoch(val currentEpoch: Long) : DeleteTreeResult
-    @ExperimentalAgentRuntimeApi data class Busy(val holderHint: String? = null) : DeleteTreeResult
+    data class Deleted(val treeId: TreeId) : DeleteTreeResult
+    data object NotFound : DeleteTreeResult
+    data class StaleEpoch(val currentEpoch: Long) : DeleteTreeResult
+    data class Busy(val holderHint: String? = null) : DeleteTreeResult
 }
 
 /**
  * Storage-neutral persistence SPI for single-owner session trees, host streams, work queues, and stream-scoped objects.
  * Listing and read operations never acquire a [TreeLease].
  */
-@ExperimentalAgentRuntimeApi
 interface SessionStore {
     suspend fun createTree(request: CreateTreeRequest): CreateTreeResult
     suspend fun acquire(treeId: TreeId, holderHint: String? = null): AcquireResult

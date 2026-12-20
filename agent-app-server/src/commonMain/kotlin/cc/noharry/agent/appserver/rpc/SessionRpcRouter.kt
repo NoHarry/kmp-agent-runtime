@@ -102,7 +102,7 @@ internal class SessionRpcRouter(
             ClientRequests.TURN_STEER.name -> encode(TurnSteerResult.serializer(), handleTurnSteer(conn, req.params))
             ClientRequests.TURN_INTERRUPT.name -> encode(TurnInterruptResult.serializer(), handleTurnInterrupt(req.params))
             ClientRequests.APPROVAL_RESPOND.name -> encode(ApprovalRespondResult.serializer(), handleApprovalRespond(conn, ceiling, req.params))
-            ClientRequests.QUESTION_ANSWER.name -> encode(QuestionAnswerResult.serializer(), handleQuestionAnswer(ceiling, req.params))
+            ClientRequests.QUESTION_ANSWER.name -> encode(QuestionAnswerResult.serializer(), handleQuestionAnswer(conn, ceiling, req.params))
             else -> dispatchConfigOrExtension(conn, ceiling, req)
         }
     }
@@ -332,10 +332,10 @@ internal class SessionRpcRouter(
         return ApprovalRespondResult(p.sessionId, p.approvalId, streamPump.resolveApproval(SessionId(p.sessionId), p.approvalId, p.decision, conn.connectionId, p.reason))
     }
 
-    private suspend fun handleQuestionAnswer(ceiling: ConnectionCeiling, raw: JsonElement?): QuestionAnswerResult {
+    private suspend fun handleQuestionAnswer(conn: ServerConnectionSession, ceiling: ConnectionCeiling, raw: JsonElement?): QuestionAnswerResult {
         val p = decode(QuestionAnswerParams.serializer(), raw)
         if (!ceiling.interactive) throw RpcErrorMapper.rejected(RpcErrorMapper.CODE_INTERACTION_UNAVAILABLE, "Non-interactive connection cannot answer questions.")
-        return QuestionAnswerResult(p.sessionId, p.questionId, server.interactionRouter.answerQuestion(SessionId(p.sessionId), p.questionId, p.answerText))
+        return QuestionAnswerResult(p.sessionId, p.questionId, server.interactionRouter.answerQuestion(SessionId(p.sessionId), p.questionId, p.answerText, conn.connectionId))
     }
 
     private suspend fun handleConfigMutate(ceiling: ConnectionCeiling, method: String, action: suspend () -> ServerConfigSnapshot): ConfigSnapshotDto {

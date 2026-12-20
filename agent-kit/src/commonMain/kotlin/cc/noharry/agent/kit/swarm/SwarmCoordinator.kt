@@ -13,6 +13,9 @@ import cc.noharry.agent.store.StreamId
 import cc.noharry.agent.store.TreeId
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -40,6 +43,8 @@ class SwarmCoordinator(
     private val closedMembers = LinkedHashSet<Pair<TreeId, String>>()
     private val observerJobs = LinkedHashMap<TreeId, Job>()
     private val stallJobs = LinkedHashMap<TreeId, Job>()
+    private val _treeSignals = MutableSharedFlow<TreeId>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    internal val treeSignals: SharedFlow<TreeId> get() = _treeSignals
 
     @Volatile private var fenced: Boolean = false
 
@@ -100,7 +105,7 @@ class SwarmCoordinator(
         val fromName = caller?.name ?: if (callerSessionId.value == treeId.value) "coordinator" else callerSessionId.value
         val res = board.postMessage(treeId, fromMemberId = fromId, body = body, fromName = fromName, directedTo = directedTo)
         if (res is BoardMutationResult.Applied) {
-            listener?.onBoardUpdated(treeId, res.snapshot)
+            _treeSignals.tryEmit(treeId); listener?.onBoardUpdated(treeId, res.snapshot)
             if (!fenced) reconcileTree(treeId)
         }
         return res
@@ -337,7 +342,7 @@ class SwarmCoordinator(
             observerJobs[treeId] = scope.launch {
                 try {
                     obs.observe(treeId, StreamId(board.streamId), afterSeq).collect { _ ->
-                        if (!fenced) { listener?.onBoardUpdated(treeId, board.snapshot(treeId)); reconcileTree(treeId) }
+                        if (!fenced) { _treeSignals.tryEmit(treeId); listener?.onBoardUpdated(treeId, board.snapshot(treeId)); reconcileTree(treeId) }
                     }
                 } catch (e: CancellationException) { throw e }
             }
@@ -384,7 +389,7 @@ class SwarmCoordinator(
         return resolved
     }
 
-    private suspend fun notifyRoster(treeId: TreeId, snapshot: SwarmStatusSnapshot) = runCatching { listener?.onRosterChanged(treeId, snapshot) }
+    private suspend fun notifyRoster(treeId: TreeId, snapshot: SwarmStatusSnapshot) { _treeSignals.tryEmit(treeId); runCatching { listener?.onRosterChanged(treeId, snapshot) } }
 
     companion object {
         private const val MAX_CAS_RETRIES = 4

@@ -2772,6 +2772,7 @@ final class cc.noharry.agent.kit.coding/ExecutionEvidenceLedger { // cc.noharry.
     constructor <init>() // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.<init>|<init>(){}[0]
 
     final fun currentMutationSeq(): kotlin/Long // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.currentMutationSeq|currentMutationSeq(){}[0]
+    final fun hasUnverifiedKill(kotlin/String): kotlin/Boolean // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.hasUnverifiedKill|hasUnverifiedKill(kotlin.String){}[0]
     final fun recordMutationAttempt(kotlin/Int, kotlin/String, kotlin/String, kotlin/String, kotlin/Boolean, kotlin/String? = ..., kotlin/Long = ...): kotlin/Boolean // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.recordMutationAttempt|recordMutationAttempt(kotlin.Int;kotlin.String;kotlin.String;kotlin.String;kotlin.Boolean;kotlin.String?;kotlin.Long){}[0]
     final fun recordProcessStarted(kotlin/String, kotlin/String): cc.noharry.agent.kit.coding/BackgroundProcessRecord // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.recordProcessStarted|recordProcessStarted(kotlin.String;kotlin.String){}[0]
     final fun recordProcessTerminated(kotlin/String, kotlin/Int? = ..., kotlin/Boolean): kotlin/Boolean // cc.noharry.agent.kit.coding/ExecutionEvidenceLedger.recordProcessTerminated|recordProcessTerminated(kotlin.String;kotlin.Int?;kotlin.Boolean){}[0]
@@ -3824,6 +3825,9 @@ final class cc.noharry.agent.kit.swarm/SwarmToolProvider : cc.noharry.agent.spi/
             final fun <get-TOOL_TASK_CREATE>(): kotlin/String // cc.noharry.agent.kit.swarm/SwarmToolProvider.Companion.TOOL_TASK_CREATE.<get-TOOL_TASK_CREATE>|<get-TOOL_TASK_CREATE>(){}[0]
         final const val TOOL_TASK_UPDATE // cc.noharry.agent.kit.swarm/SwarmToolProvider.Companion.TOOL_TASK_UPDATE|{}TOOL_TASK_UPDATE[0]
             final fun <get-TOOL_TASK_UPDATE>(): kotlin/String // cc.noharry.agent.kit.swarm/SwarmToolProvider.Companion.TOOL_TASK_UPDATE.<get-TOOL_TASK_UPDATE>|<get-TOOL_TASK_UPDATE>(){}[0]
+
+        final val INTERNAL_COORDINATION_TOOLS // cc.noharry.agent.kit.swarm/SwarmToolProvider.Companion.INTERNAL_COORDINATION_TOOLS|{}INTERNAL_COORDINATION_TOOLS[0]
+            final fun <get-INTERNAL_COORDINATION_TOOLS>(): kotlin.collections/Set<kotlin/String> // cc.noharry.agent.kit.swarm/SwarmToolProvider.Companion.INTERNAL_COORDINATION_TOOLS.<get-INTERNAL_COORDINATION_TOOLS>|<get-INTERNAL_COORDINATION_TOOLS>(){}[0]
     }
 }
 

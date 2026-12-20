@@ -1,10 +1,8 @@
 package cc.noharry.agent.session
 
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import kotlin.jvm.JvmInline
 
 /** Stable identifier for a durable conversation session. */
-@ExperimentalAgentRuntimeApi
 @JvmInline
 value class SessionId(val value: String) {
     init {
@@ -15,7 +13,6 @@ value class SessionId(val value: String) {
 }
 
 /** Stable identifier for a single turn within a session. */
-@ExperimentalAgentRuntimeApi
 @JvmInline
 value class TurnId(val value: String) {
     init {
@@ -26,7 +23,6 @@ value class TurnId(val value: String) {
 }
 
 /** Stable identifier for a visible item produced during a turn. */
-@ExperimentalAgentRuntimeApi
 @JvmInline
 value class ItemId(val value: String) {
     init {
@@ -37,7 +33,6 @@ value class ItemId(val value: String) {
 }
 
 /** Opaque monotonic position in a session's event stream (`0L` precedes the first event). */
-@ExperimentalAgentRuntimeApi
 data class SessionCursor(val seq: Long) {
     init {
         require(seq >= 0L) { "SessionCursor seq must not be negative." }
@@ -49,7 +44,6 @@ data class SessionCursor(val seq: Long) {
 }
 
 /** Live execution status of a session. */
-@ExperimentalAgentRuntimeApi
 enum class SessionStatus {
     IDLE,
     RUNNING,
@@ -58,7 +52,6 @@ enum class SessionStatus {
 }
 
 /** Saved session option overrides that can be cleared independently on update. */
-@ExperimentalAgentRuntimeApi
 enum class SessionOptionReset {
     MODEL,
     WORKSPACE,
@@ -67,7 +60,6 @@ enum class SessionOptionReset {
 }
 
 /** Scope of a user-granted tool approval within the session model. */
-@ExperimentalAgentRuntimeApi
 enum class SessionApprovalScope {
     ONCE,
     SESSION,

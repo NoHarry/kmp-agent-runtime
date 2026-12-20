@@ -89,7 +89,7 @@ class QuickstartActivity : Activity() {
             val session = openOrCreateQuickstartSession(agent)
             session.startTurn(TurnInput.text(question)).events.collect { event ->
                 when (event) {
-                    is TurnEvent.ItemDelta -> output.append(event.text)
+                    is TurnEvent.ItemDelta -> if (event.itemId.value.endsWith(".msg")) output.append(event.text)
                     is TurnEvent.ItemStarted -> (event.item as? SessionItem.ToolCall)?.let { output.append("[tool] ${it.tool}\n") }
                     is TurnEvent.TurnFailed -> output.append("\n[failed] ${event.error.code}: ${event.error.message}\n")
                     else -> Unit

@@ -1,5 +1,3 @@
-@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
-
 package cc.noharry.agent.samples.quickstart
 
 import cc.noharry.agent.TurnInput
@@ -54,7 +52,7 @@ fun main(args: Array<String>) = runBlocking {
         val session = runtime.createSession()
         session.startTurn(TurnInput.text(question)).events.collect { event ->
             when (event) {
-                is TurnEvent.ItemDelta -> print(event.text)
+                is TurnEvent.ItemDelta -> if (event.itemId.value.endsWith(".msg")) print(event.text)
                 is TurnEvent.ItemStarted -> when (val item = event.item) {
                     is SessionItem.ToolCall -> println("[tool] ${item.tool}")
                     is SessionItem.Approval -> item.deny("This command-line sample has no approval UI.")

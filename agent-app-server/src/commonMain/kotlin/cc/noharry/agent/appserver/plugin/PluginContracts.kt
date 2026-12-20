@@ -66,6 +66,14 @@ interface PluginRuntimeBridge {
         childTurnId: TurnId,
         policy: AgentProfilePolicy,
     ): TurnExecutionBinding? = subagentChildBinding(parentSessionId, parentTurnId, childSessionId, childTurnId)
+
+    suspend fun askQuestion(
+        sessionId: SessionId,
+        turnId: TurnId,
+        text: String,
+        choices: List<String> = emptyList(),
+        timeoutMillis: Long? = null,
+    ): String? = null
 }
 
 /** Pure-KMP plugin contract composable across Desktop, Android, and iOS shells. */

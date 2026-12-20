@@ -1,7 +1,6 @@
 package cc.noharry.agent.spi
 
 /** Generic effect of a trusted action. Kernel does not interpret business names. */
-@ExperimentalAgentRuntimeApi
 enum class RuntimeEffectKind {
     READ_ONLY,
     MUTATING,
@@ -10,14 +9,12 @@ enum class RuntimeEffectKind {
 }
 
 /** Whether a required mutating call must be satisfied before success completion. */
-@ExperimentalAgentRuntimeApi
 enum class CompletionImpact {
     REQUIRED_ON_CALL,
     ADVISORY,
 }
 
 /** Lifecycle of one run-scoped obligation. */
-@ExperimentalAgentRuntimeApi
 enum class RuntimeActionStatus {
     DECLARED,
     STARTED,
@@ -30,7 +27,6 @@ enum class RuntimeActionStatus {
 }
 
 /** Commit truth after a provider/observer receipt is normalized. */
-@ExperimentalAgentRuntimeApi
 enum class RuntimeCommitStatus {
     COMMITTED,
     NO_CHANGE_REQUIRED,
@@ -42,7 +38,6 @@ enum class RuntimeCommitStatus {
  * Metadata-only outcome for one obligation. Identity is a run-local digest; raw arguments
  * are never stored.
  */
-@ExperimentalAgentRuntimeApi
 data class RuntimeActionOutcome(
     val obligationId: String,
     val actionName: String,

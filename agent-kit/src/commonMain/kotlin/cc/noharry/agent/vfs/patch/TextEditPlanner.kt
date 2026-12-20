@@ -92,32 +92,8 @@ object TextEditPlanner {
     fun countLines(text: String): Int =
         if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith('\n')) 0 else 1
 
-    fun buildSimpleDiff(path: String, oldText: String?, newText: String, maxDiffPreviewChars: Int = 6_144): String {
-        val oldLines = oldText?.lines().orEmpty()
-        val newLines = newText.lines()
-        var prefix = 0
-        while (prefix < oldLines.size && prefix < newLines.size && oldLines[prefix] == newLines[prefix]) prefix++
-        var oldEnd = oldLines.size
-        var newEnd = newLines.size
-        while (oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] == newLines[newEnd - 1]) { oldEnd--; newEnd-- }
-        val sb = StringBuilder()
-        sb.append("--- ").append(if (oldText == null) "/dev/null" else "a/$path").append('\n')
-        sb.append("+++ b/").append(path).append('\n')
-        val ctxStart = maxOf(0, prefix - 2)
-        val ctxOldEnd = minOf(oldLines.size, oldEnd + 2)
-        val ctxNewEnd = minOf(newLines.size, newEnd + 2)
-        sb.append("@@ -").append(ctxStart + 1).append(',').append(ctxOldEnd - ctxStart)
-            .append(" +").append(ctxStart + 1).append(',').append(ctxNewEnd - ctxStart).append(" @@\n")
-        for (i in ctxStart until prefix) sb.append(' ').append(oldLines[i]).append('\n')
-        for (i in prefix until oldEnd) sb.append('-').append(oldLines[i]).append('\n')
-        for (i in prefix until newEnd) sb.append('+').append(newLines[i]).append('\n')
-        for (i in oldEnd until ctxOldEnd) sb.append(' ').append(oldLines[i]).append('\n')
-        return if (sb.length > maxDiffPreviewChars) {
-            sb.substring(0, maxDiffPreviewChars) + "\n... [diff truncated]"
-        } else {
-            sb.toString().trimEnd('\n')
-        }
-    }
+    fun buildSimpleDiff(path: String, oldText: String?, newText: String, maxDiffPreviewChars: Int = 6_144): String =
+        UnifiedDiffEngine.buildUnifiedDiff(path, oldText, newText, maxDiffPreviewChars)
 
     private fun planReplaceAll(original: String, oldStr: String, newStr: String, path: String, maxBytes: Long): Pair<String, Int> =
         replaceAllBounded(original, oldStr, newStr, path, maxBytes)

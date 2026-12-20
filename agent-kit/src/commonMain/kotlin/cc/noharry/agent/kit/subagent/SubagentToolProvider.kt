@@ -214,13 +214,13 @@ class SubagentToolProvider(
         private val DESCRIPTORS: List<ToolDescriptor> = listOf(
             ToolDescriptor(
                 name = TOOL_SPAWN,
-                description = "Spawn an isolated durable child subagent to execute a delegated prompt asynchronously.",
+                description = "Spawn an isolated child subagent for a focused, self-contained subtask (parallel research, independent file/module edits, or independent review/verification). Batch multiple spawn_subagent calls in one turn to run in parallel, then collect results with await_subagent. Presets: worker (read/write/shell, shares parent tool prefix for high cache hit), explorer (read-only), verifier (read + verification).",
                 inputSchemaJson = """{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string"},"preset":{"type":"string","enum":["explorer","worker","verifier"]}},"required":["prompt"],"additionalProperties":false}""",
                 effectKind = "MUTATING",
             ),
             ToolDescriptor(
                 name = TOOL_AWAIT,
-                description = "Wait for a spawned child subagent to settle and return its final output and status.",
+                description = "Wait for a child subagent created by spawn_subagent (not swarm_add) to finish and return its final output and status.",
                 inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"}},"required":["child_session_id"],"additionalProperties":false}""",
                 effectKind = "READ_ONLY",
             ),

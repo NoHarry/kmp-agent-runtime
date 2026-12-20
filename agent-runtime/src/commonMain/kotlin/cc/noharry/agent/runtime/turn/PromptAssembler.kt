@@ -43,7 +43,7 @@ internal class PromptAssembler(
     private val systemInstructions: String = "",
     private val contextContributors: List<ContextContributor> = emptyList(),
     private val compactionStrategy: CompactionStrategy? = null,
-    private val maxHistoryChars: Int = 120_000,
+    internal val maxHistoryChars: Int = 120_000,
     private val maxContextContributorChars: Int = 16_000,
 ) {
     suspend fun captureTurnStartPrefix(
@@ -99,8 +99,12 @@ internal class PromptAssembler(
         modelRef: ModelRef?,
         reasoningEffort: String? = null,
         compactionOverride: CompactionStrategy? = null,
+        budgetOverrideChars: Int? = null,
+        forceCompact: Boolean = false,
     ): AssembledPrompt {
-        val outcome = compactWithTelemetry(sessionId, turnId, history, compactionOverride)
+        val totalBudget = (budgetOverrideChars ?: maxHistoryChars).coerceAtLeast(1)
+        val remainingHistoryBudget = computeHistoryBudget(totalBudget, prefix, tools)
+        val outcome = compactWithTelemetry(sessionId, turnId, history, compactionOverride, remainingHistoryBudget, forceCompact)
         val messages = buildList {
             if (prefix.systemPrompt.isNotBlank()) add(ModelMessage(role = "system", content = prefix.systemPrompt))
             addAll(prefix.prefixMessages)
@@ -109,7 +113,13 @@ internal class PromptAssembler(
                 add(ModelMessage(role = "user", content = hint))
             }
         }
-        val request = ModelRequest(messages = messages, tools = tools, modelRef = modelRef, reasoningEffort = reasoningEffort)
+        val request = ModelRequest(
+            messages = messages,
+            tools = tools,
+            modelRef = modelRef,
+            promptCacheKey = "session:${sessionId.value}",
+            reasoningEffort = reasoningEffort,
+        )
         val digest = computeHeaderDigest(prefix.systemPrompt, tools, modelRef, reasoningEffort)
         return AssembledPrompt(
             request = request,
@@ -127,32 +137,49 @@ internal class PromptAssembler(
         turnId: TurnId,
         history: List<ModelMessage>,
         compactionOverride: CompactionStrategy? = null,
-    ): List<ModelMessage> = compactWithTelemetry(sessionId, turnId, history, compactionOverride).messages
+    ): List<ModelMessage> = compactWithTelemetry(sessionId, turnId, history, compactionOverride, maxHistoryChars, forceCompact = false).messages
 
     private data class CompactOutcome(val messages: List<ModelMessage>, val compacted: Boolean, val summaryChars: Int)
+
+    private fun computeHistoryBudget(totalBudgetChars: Int, prefix: CapturedPrefix, tools: List<ModelTool>): Int {
+        val overhead = prefix.systemPrompt.length + estimateChars(prefix.prefixMessages) + estimateToolChars(tools)
+        val remaining = totalBudgetChars - overhead
+        val floor = minOf(totalBudgetChars, MIN_HISTORY_BUDGET_FLOOR_CHARS).coerceAtLeast(1)
+        return remaining.coerceAtLeast(floor)
+    }
 
     private suspend fun compactWithTelemetry(
         sessionId: SessionId,
         turnId: TurnId,
         history: List<ModelMessage>,
         compactionOverride: CompactionStrategy? = null,
+        historyBudgetChars: Int = maxHistoryChars,
+        forceCompact: Boolean = false,
     ): CompactOutcome {
-        if (estimateChars(history) <= maxHistoryChars) return CompactOutcome(history, compacted = false, summaryChars = 0)
+        val currentChars = estimateChars(history)
+        if (!forceCompact && currentChars <= historyBudgetChars) {
+            return CompactOutcome(history, compacted = false, summaryChars = 0)
+        }
+        val effectiveBudget = if (forceCompact && currentChars <= historyBudgetChars) {
+            (currentChars / 2).coerceAtLeast(1)
+        } else {
+            historyBudgetChars.coerceAtLeast(1)
+        }
         val strategy = compactionOverride ?: compactionStrategy
         if (strategy != null) {
             val result = try {
-                strategy.compact(CompactionRequest(sessionId, turnId, history, maxHistoryChars))
+                strategy.compact(CompactionRequest(sessionId, turnId, history, effectiveBudget))
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
                 null
             }
             if (result != null && result.messages.isNotEmpty() && hasBalancedToolPairs(result.messages)) {
-                val bounded = enforceHardCharBudget(result.messages, maxHistoryChars)
+                val bounded = enforceHardCharBudget(result.messages, effectiveBudget)
                 return CompactOutcome(bounded, compacted = true, summaryChars = result.summaryText?.length ?: 0)
             }
         }
-        val trimmed = enforceHardCharBudget(history, maxHistoryChars)
+        val trimmed = enforceHardCharBudget(history, effectiveBudget)
         return CompactOutcome(trimmed, compacted = true, summaryChars = 0)
     }
 
@@ -181,8 +208,13 @@ internal class PromptAssembler(
     }
 
     companion object {
+        private const val MIN_HISTORY_BUDGET_FLOOR_CHARS = 64
+
         internal fun estimateChars(messages: List<ModelMessage>): Int =
             messages.sumOf { it.content.length + (it.toolArgumentsJson?.length ?: 0) + (it.assistantText.length) }
+
+        internal fun estimateToolChars(tools: List<ModelTool>): Int =
+            tools.sumOf { it.name.length + it.description.length + it.schemaJson.length }
 
         /** Verifies no orphan `tool(toolCallId)` or unmatched `assistant(toolCallId)` pair exists. */
         internal fun hasBalancedToolPairs(messages: List<ModelMessage>): Boolean {

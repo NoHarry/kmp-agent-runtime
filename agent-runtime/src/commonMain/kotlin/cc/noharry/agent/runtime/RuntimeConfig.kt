@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
  * Carries zero coding, MCP, VFS, Board, Memory, or app-server dependencies; Ring-2 capabilities
  * plug in solely through [toolProviders], [completionHooks], [contextContributors], and [compactionStrategy].
  */
-@ExperimentalAgentRuntimeApi
 class RuntimeConfig(
     val modelClient: ModelClient,
     val toolProviders: List<ToolProvider> = emptyList(),

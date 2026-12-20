@@ -117,7 +117,8 @@ class RuntimeTrajectoryFlogTest {
         val dir = Files.createTempDirectory("agent-kit-hardening-").toFile()
         try {
             var rounds = 0
-            val codingModel = fourRoundCodingModel { rounds++ }
+            val seenRequests = mutableListOf<ModelRequest>()
+            val codingModel = fourRoundCodingModel(seenRequests) { rounds++ }
             val store1 = FlogSessionStore(dir.absolutePath)
             val runtime1 = DefaultAgentRuntime(store1, RuntimeConfig(modelClient = codingModel, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
             val session = runtime1.createSession(SessionOptions(title = "Coding Flog"))
@@ -130,6 +131,10 @@ class RuntimeTrajectoryFlogTest {
             assertEquals(TurnStatus.COMPLETED, res1.status)
             assertEquals("Verified and done.", res1.finalResponse)
             assertEquals(4, rounds)
+            assertEquals("user", seenRequests[2].messages.last().role)
+            assertTrue("verification requirement" in seenRequests[2].messages.last().content)
+            assertEquals("tool", seenRequests[3].messages.last().role)
+            assertEquals("exec_command", seenRequests[3].messages.last().toolName)
 
             val board = BoardService(store1, BoardService.contributionSubmitter { _, c -> runtime1.contributeExtension(session.id, c) }, clock = { 500L })
             assertTrue(board.createTask(TreeId(session.id.value), "b-1", "Verify", createdBy = "agent") is BoardMutationResult.Applied)
@@ -149,9 +154,10 @@ class RuntimeTrajectoryFlogTest {
         }
     }
 
-    private fun fourRoundCodingModel(nextRound: () -> Int): ModelClient = object : ModelClient {
+    private fun fourRoundCodingModel(seenRequests: MutableList<ModelRequest>, nextRound: () -> Int): ModelClient = object : ModelClient {
         override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
         override fun complete(request: ModelRequest): Flow<ModelEvent> = flow {
+            seenRequests += request
             when (nextRound()) {
                 0 -> emit(ModelEvent.ToolCall("c-edit", "edit_file", """{"path":"src/Main.kt"}"""))
                 1 -> emit(ModelEvent.TextDelta("Edited file."))

@@ -24,6 +24,8 @@ public final class cc/noharry/agent/appserver/JvmAppServerHost$Companion {
 
 public final class cc/noharry/agent/appserver/core/AppServer {
 	public fun <init> (Lcc/noharry/agent/appserver/core/AppServerConfig;)V
+	public final fun askQuestion-WskMyhM (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun askQuestion-WskMyhM$default (Lcc/noharry/agent/appserver/core/AppServer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun attach (Lcc/noharry/agent/appserver/protocol/transport/MessageChannel;Ljava/lang/String;)Ljava/lang/String;
 	public static synthetic fun attach$default (Lcc/noharry/agent/appserver/core/AppServer;Lcc/noharry/agent/appserver/protocol/transport/MessageChannel;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
 	public final fun contributeExtension-jgVMtMk (Ljava/lang/String;Lcc/noharry/agent/session/ExtensionContribution;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -52,8 +54,8 @@ public final class cc/noharry/agent/appserver/core/AppServer {
 }
 
 public final class cc/noharry/agent/appserver/core/AppServerConfig {
-	public fun <init> (Lcc/noharry/agent/store/SessionStore;Lcc/noharry/agent/model/WireModelClientFactory;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/core/ProfilePermissionPolicy;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcc/noharry/agent/transport/HttpTransport;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lcc/noharry/agent/session/CompactionStrategy;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function4;IILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Map;Ljava/util/Set;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/Integer;Ljava/util/Set;IILcc/noharry/agent/appserver/core/SwarmHostConfig;)V
-	public synthetic fun <init> (Lcc/noharry/agent/store/SessionStore;Lcc/noharry/agent/model/WireModelClientFactory;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/core/ProfilePermissionPolicy;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcc/noharry/agent/transport/HttpTransport;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lcc/noharry/agent/session/CompactionStrategy;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function4;IILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Map;Ljava/util/Set;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/Integer;Ljava/util/Set;IILcc/noharry/agent/appserver/core/SwarmHostConfig;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcc/noharry/agent/store/SessionStore;Lcc/noharry/agent/model/WireModelClientFactory;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/core/ProfilePermissionPolicy;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcc/noharry/agent/transport/HttpTransport;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lcc/noharry/agent/session/CompactionStrategy;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function4;IILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Map;Ljava/util/Set;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/Integer;Ljava/util/Set;IILcc/noharry/agent/appserver/core/SwarmHostConfig;Z)V
+	public synthetic fun <init> (Lcc/noharry/agent/store/SessionStore;Lcc/noharry/agent/model/WireModelClientFactory;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/core/ProfilePermissionPolicy;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcc/noharry/agent/transport/HttpTransport;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lcc/noharry/agent/session/CompactionStrategy;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function4;IILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Map;Ljava/util/Set;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/Integer;Ljava/util/Set;IILcc/noharry/agent/appserver/core/SwarmHostConfig;ZIILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getClientFactory ()Lcc/noharry/agent/model/WireModelClientFactory;
 	public final fun getCompactionStrategy ()Lcc/noharry/agent/session/CompactionStrategy;
 	public final fun getCompletionHooks ()Ljava/util/List;
@@ -74,6 +76,7 @@ public final class cc/noharry/agent/appserver/core/AppServerConfig {
 	public final fun getInitialBaseUrl ()Ljava/lang/String;
 	public final fun getInitialHeaders ()Ljava/util/Map;
 	public final fun getInitialModel ()Ljava/lang/String;
+	public final fun getInitialPlanMode ()Z
 	public final fun getInitialProviderId ()Ljava/lang/String;
 	public final fun getInitialWire ()Ljava/lang/String;
 	public final fun getMaxConcurrentSubagents ()I
@@ -126,12 +129,13 @@ public final class cc/noharry/agent/appserver/core/ConnectionCeiling {
 }
 
 public final class cc/noharry/agent/appserver/core/EffectivePermissionPolicy {
-	public fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)V
-	public synthetic fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Z)V
+	public synthetic fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lcc/noharry/agent/ApprovalPolicy;
 	public final fun component10 ()Ljava/util/Set;
 	public final fun component11 ()Ljava/util/Set;
 	public final fun component12 ()Ljava/util/Set;
+	public final fun component13 ()Z
 	public final fun component2 ()Z
 	public final fun component3 ()Z
 	public final fun component4 ()Z
@@ -140,8 +144,8 @@ public final class cc/noharry/agent/appserver/core/EffectivePermissionPolicy {
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Z
 	public final fun component9 ()Ljava/util/Set;
-	public final fun copy (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;
-	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;
+	public final fun copy (Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Z)Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;Lcc/noharry/agent/ApprovalPolicy;ZZZLcc/noharry/agent/appserver/core/SandboxMode;Ljava/util/Set;Ljava/lang/String;ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZILjava/lang/Object;)Lcc/noharry/agent/appserver/core/EffectivePermissionPolicy;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAllowUnsignedPackages ()Z
 	public final fun getAllowedDomains ()Ljava/util/Set;
@@ -152,6 +156,7 @@ public final class cc/noharry/agent/appserver/core/EffectivePermissionPolicy {
 	public final fun getDeniedTools ()Ljava/util/Set;
 	public final fun getFileEditEnabled ()Z
 	public final fun getInteractive ()Z
+	public final fun getParentProxiedApproval ()Z
 	public final fun getSandboxMode ()Lcc/noharry/agent/appserver/core/SandboxMode;
 	public final fun getShellEnabled ()Z
 	public final fun getWorkspaceRoot ()Ljava/lang/String;
@@ -486,10 +491,11 @@ public final class cc/noharry/agent/appserver/core/ToolPermissionDecision$Requir
 
 public final class cc/noharry/agent/appserver/core/TurnPermissionPolicy {
 	public fun <init> ()V
-	public fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)V
-	public synthetic fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Z)V
+	public synthetic fun <init> (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lcc/noharry/agent/ApprovalPolicy;
 	public final fun component10 ()Ljava/util/Set;
+	public final fun component11 ()Z
 	public final fun component2 ()Z
 	public final fun component3 ()Z
 	public final fun component4 ()Ljava/lang/Boolean;
@@ -498,8 +504,8 @@ public final class cc/noharry/agent/appserver/core/TurnPermissionPolicy {
 	public final fun component7 ()Ljava/util/Set;
 	public final fun component8 ()Ljava/util/Set;
 	public final fun component9 ()Ljava/util/Set;
-	public final fun copy (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;)Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;
-	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;
+	public final fun copy (Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Z)Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;Lcc/noharry/agent/ApprovalPolicy;ZZLjava/lang/Boolean;Ljava/lang/Boolean;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZILjava/lang/Object;)Lcc/noharry/agent/appserver/core/TurnPermissionPolicy;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAllowedDomains ()Ljava/util/Set;
 	public final fun getAllowedProviderIds ()Ljava/util/Set;
@@ -509,6 +515,7 @@ public final class cc/noharry/agent/appserver/core/TurnPermissionPolicy {
 	public final fun getDeniedTools ()Ljava/util/Set;
 	public final fun getFileEditEnabled ()Ljava/lang/Boolean;
 	public final fun getInteractive ()Z
+	public final fun getParentProxiedApproval ()Z
 	public final fun getShellEnabled ()Ljava/lang/Boolean;
 	public fun hashCode ()I
 	public final fun isSubagent ()Z
@@ -564,6 +571,8 @@ public abstract interface class cc/noharry/agent/appserver/plugin/PluginRegistra
 }
 
 public abstract interface class cc/noharry/agent/appserver/plugin/PluginRuntimeBridge {
+	public fun askQuestion-WskMyhM (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun askQuestion-WskMyhM$default (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun contributeExtension-jgVMtMk (Ljava/lang/String;Lcc/noharry/agent/session/ExtensionContribution;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getSubagentHost ()Lcc/noharry/agent/session/SubagentHost;
 	public fun subagentChildBinding-hBf6zTA (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -571,6 +580,8 @@ public abstract interface class cc/noharry/agent/appserver/plugin/PluginRuntimeB
 }
 
 public final class cc/noharry/agent/appserver/plugin/PluginRuntimeBridge$DefaultImpls {
+	public static fun askQuestion-WskMyhM (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun askQuestion-WskMyhM$default (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/Long;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun getSubagentHost (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;)Lcc/noharry/agent/session/SubagentHost;
 	public static fun subagentChildBinding-hBf6zTA (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun subagentChildBindingForPreset-9KBknnk (Lcc/noharry/agent/appserver/plugin/PluginRuntimeBridge;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/subagent/AgentProfilePolicy;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

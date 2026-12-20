@@ -16,13 +16,11 @@ import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.ToolSource
 
 /** Immutable snapshot of a visible item produced within a session turn. */
-@ExperimentalAgentRuntimeApi
 sealed interface SessionItem {
     val id: ItemId
     val turnId: TurnId
     val status: ItemStatus
 
-    @ExperimentalAgentRuntimeApi
     data class UserMessage(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -33,7 +31,6 @@ sealed interface SessionItem {
         val shown: String? = null,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class AgentMessage(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -42,7 +39,6 @@ sealed interface SessionItem {
         override val status: ItemStatus = ItemStatus.IN_PROGRESS,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class Reasoning(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -50,7 +46,6 @@ sealed interface SessionItem {
         override val status: ItemStatus = ItemStatus.IN_PROGRESS,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class ToolCall(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -64,7 +59,6 @@ sealed interface SessionItem {
         val approvedBy: ApprovalSource? = null,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class WebSearch(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -74,7 +68,6 @@ sealed interface SessionItem {
         override val status: ItemStatus = ItemStatus.COMPLETED,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class FileChange(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -85,7 +78,6 @@ sealed interface SessionItem {
         override val status: ItemStatus = ItemStatus.COMPLETED,
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class Notice(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -95,7 +87,6 @@ sealed interface SessionItem {
         val details: NoticeDetails = NoticeDetails(),
     ) : SessionItem
 
-    @ExperimentalAgentRuntimeApi
     data class Error(
         override val id: ItemId,
         override val turnId: TurnId,
@@ -106,13 +97,11 @@ sealed interface SessionItem {
     ) : SessionItem
 
     /** An approval gate or user question waiting on an external response. */
-    @ExperimentalAgentRuntimeApi
     sealed interface PendingRequest : SessionItem {
         val expiresAtEpochMillis: Long?
     }
 
     /** Idempotent approval gate for a pending tool call. */
-    @ExperimentalAgentRuntimeApi
     abstract class Approval : PendingRequest {
         open val state: ApprovalState get() = ApprovalState.PENDING
         abstract val tool: String
@@ -127,7 +116,6 @@ sealed interface SessionItem {
     }
 
     /** Blocking or asynchronous question awaiting user input. */
-    @ExperimentalAgentRuntimeApi
     data class Question(
         override val id: ItemId,
         override val turnId: TurnId,

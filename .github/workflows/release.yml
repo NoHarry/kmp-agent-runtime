@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag vX.Y.Z builds and verifies all JVM, Android, and iOS targets (including cinterop modules) on Apple
-# Silicon macOS, runs the strict Maven Central release gates, and uploads all 34 signed artifacts to the Maven Central
-# Portal. The deployment waits there for a manual "Publish": nothing reaches Maven Central until it is released by hand.
+# Pushing a tag vX.Y.Z builds and verifies all JVM, Android, and iOS targets (zero custom cinterops) on Apple
+# Silicon macOS, runs the strict Maven Central release gates, and uploads all 36 signed coordinates (35 KMP + 1 BOM)
+# to the Maven Central Portal. The deployment waits there for a manual "Publish": nothing reaches Maven Central until
+# it is released by hand.
 on:
   push:
     tags: ["v*"]

@@ -15,7 +15,6 @@ import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
  *
  * Supplied by `agent-api` and implemented by `DefaultAgentRuntime` in `agent-runtime`.
  */
-@ExperimentalAgentRuntimeApi
 interface AgentRuntime {
     /** Creates a durable session with the supplied options and returns a handle to it. */
     suspend fun createSession(options: SessionOptions = SessionOptions()): AgentSession

@@ -138,10 +138,19 @@ class CodingVerificationHook(
         val command = args?.str("command") ?: args?.str("cmd") ?: ""
         val statusText = out?.str("status")?.lowercase()
         val processId = out?.str("session_id") ?: out?.str("process_id") ?: out?.str("pid")
-        recordShellMutationsIfPresent(event, out)
+        val explicitMutated = hasExplicitShellMutation(out)
+        val unobservedMutating = event.errorCode != "APPROVAL_DENIED" && isUnobservedMutatingShell(command, out)
         if (statusText == "running" && processId != null) {
+            if (explicitMutated || unobservedMutating) recordShellMutations(event, out)
             ledger.recordProcessStarted(processId, command.ifBlank { "<shell>" })
             return
+        }
+        if (explicitMutated) {
+            recordShellMutations(event, out)
+            return
+        }
+        if (unobservedMutating) {
+            recordShellMutations(event, out)
         }
         if (command.isBlank()) return
         val exitCode = out?.int("exit_code") ?: out?.int("exitCode")
@@ -152,22 +161,46 @@ class CodingVerificationHook(
     private fun recordProcessTermination(event: ToolOutcomeEvent, args: JsonObject?, out: JsonObject?, requireExplicit: Boolean) {
         recordShellMutationsIfPresent(event, out)
         val procId = args?.str("session_id") ?: args?.str("process_id") ?: out?.str("session_id") ?: out?.str("process_id") ?: return
+        val errorCode = event.errorCode ?: out?.str("code")
+        if (errorCode in NON_RUNNING_PROCESS_ERRORS) return
         val exitCode = out?.int("exit_code") ?: out?.int("exitCode")
         val statusText = out?.str("status")?.lowercase()
-        val verified = event.status == ItemStatus.COMPLETED && (
-            out?.bool("terminationVerified") == true || out?.bool("termination_verified") == true ||
-                out?.bool("terminated") == true || out?.bool("running") == false || statusText in TERMINAL_PROCESS_STATES
-            )
+        val explicitFlag = out?.bool("terminationVerified") ?: out?.bool("termination_verified")
+        val priorUnverifiedKill = ledger.hasUnverifiedKill(procId)
+        val verified = event.status == ItemStatus.COMPLETED &&
+            errorCode != "TERMINATION_UNVERIFIED" &&
+            explicitFlag != false &&
+            if (priorUnverifiedKill) {
+                explicitFlag == true
+            } else {
+                explicitFlag == true ||
+                    out?.bool("terminated") == true ||
+                    out?.bool("running") == false ||
+                    statusText in TERMINAL_PROCESS_STATES
+            }
         if (requireExplicit || verified) {
             ledger.recordProcessTerminated(procId, exitCode, terminationVerified = verified)
         }
     }
 
-    private fun recordShellMutationsIfPresent(event: ToolOutcomeEvent, out: JsonObject?) {
+    private fun hasExplicitShellMutation(out: JsonObject?): Boolean {
+        val paths = out?.strList("mutatedPaths").orEmpty().ifEmpty { out?.strList("mutated_files").orEmpty() }
+        val flag = out?.bool("workspace_mutated") ?: out?.bool("workspaceMutated")
+        return paths.isNotEmpty() || flag == true
+    }
+
+    private fun isUnobservedMutatingShell(command: String, out: JsonObject?): Boolean {
+        val flag = out?.bool("workspace_mutated") ?: out?.bool("workspaceMutated")
+        return flag == null && hasMutatingShellSegment(command)
+    }
+
+    private fun recordShellMutations(event: ToolOutcomeEvent, out: JsonObject?) {
         val mutatedPaths = out?.strList("mutatedPaths").orEmpty().ifEmpty { out?.strList("mutated_files").orEmpty() }
-        if (mutatedPaths.isNotEmpty()) {
-            ledger.recordShellWorkspaceMutation(event.round, event.callId, mutatedPaths, event.toolName, event.recordedAtEpochMillis)
-        }
+        ledger.recordShellWorkspaceMutation(event.round, event.callId, mutatedPaths, event.toolName, event.recordedAtEpochMillis)
+    }
+
+    private fun recordShellMutationsIfPresent(event: ToolOutcomeEvent, out: JsonObject?) {
+        if (hasExplicitShellMutation(out)) recordShellMutations(event, out)
     }
 
     private fun buildReserveSuffix(remainingMillis: Long, evidence: ExecutionEvidenceSnapshot): String {
@@ -189,6 +222,7 @@ class CodingVerificationHook(
         private val POLL_PROCESS_TOOLS = setOf("poll_process", "wait_process")
         private val STDIN_PROCESS_TOOLS = setOf("write_stdin", "send_stdin")
         private val TERMINAL_PROCESS_STATES = setOf("exited", "terminated", "killed", "completed", "stopped")
+        private val NON_RUNNING_PROCESS_ERRORS = setOf("APPROVAL_DENIED", "INVALID_ARGUMENT", "NOT_FOUND", "SESSION_NOT_FOUND")
 
         /** Creates a fresh, turn-isolated [CodingVerificationHook] backed by a dedicated [ExecutionEvidenceLedger]. */
         fun forTurn(

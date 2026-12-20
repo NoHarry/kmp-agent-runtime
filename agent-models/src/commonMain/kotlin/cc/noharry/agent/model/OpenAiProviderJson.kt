@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -62,10 +63,9 @@ fun openAiRequest(
 internal fun openAiEvents(response: HttpResponse): List<ModelEvent> {
     requireProviderSuccess(OPENAI_PROVIDER_NAME, response)
     val root = parseProviderObject(OPENAI_PROVIDER_NAME, response.body.decodeToString())
-    val message = root
-        .array("choices")
-        ?.firstObject()
-        ?.obj("message")
+    val choice = root.array("choices")?.firstObject()
+    val truncated = choice?.string("finish_reason") == "length"
+    val message = choice?.obj("message")
     val usage = root.openAiUsageDelta()
     val metadata = root.modelResponseMetadata()
     if (message == null && usage == null && metadata == null) return emptyList()
@@ -77,7 +77,14 @@ internal fun openAiEvents(response: HttpResponse): List<ModelEvent> {
             addThinking(message.string("thinking"))
             addText(message.string("content"))
             addAll(openAiUrlCitationEvents(message))
-            addAll(openAiToolCalls(message.array("tool_calls")))
+            val rawCalls = message.array("tool_calls")
+            if (truncated && !rawCalls.isNullOrEmpty()) {
+                throw providerMalformedResponse(
+                    OPENAI_PROVIDER_NAME,
+                    IllegalStateException("Truncated tool call in length-limited OpenAI response."),
+                )
+            }
+            addAll(openAiToolCalls(rawCalls))
         }
     }
 }
@@ -85,26 +92,20 @@ internal fun openAiEvents(response: HttpResponse): List<ModelEvent> {
 internal fun openAiStreamEvents(events: Flow<HttpEvent>): Flow<ModelEvent> = flow {
     val toolCalls = linkedMapOf<Int, OpenAiToolCallAccumulator>()
     var lastMetadata: ModelResponseMetadata? = null
+    var truncated = false
     providerSsePayloads(OPENAI_PROVIDER_NAME, events).collect { payload ->
         val root = parseProviderObject(OPENAI_PROVIDER_NAME, payload)
-        root.modelResponseMetadata()
-            ?.takeIf { it != lastMetadata }
-            ?.let {
-                emit(it)
-                lastMetadata = it
-            }
+        root.modelResponseMetadata()?.takeIf { it != lastMetadata }?.let { emit(it); lastMetadata = it }
         root.openAiUsageDelta()?.let { emit(it) }
-        val delta = root
-            .array("choices")
-            ?.firstObject()
-            ?.obj("delta")
-            ?: return@collect
+        val choice = root.array("choices")?.firstObject() ?: return@collect
+        if (choice.string("finish_reason") == "length") truncated = true
+        val delta = choice.obj("delta") ?: return@collect
         delta.string("reasoning_content")?.toThinkingDelta()?.let { emit(it) }
         delta.string("thinking")?.toThinkingDelta()?.let { emit(it) }
         delta.string("content")?.toTextDelta()?.let { emit(it) }
-        collectOpenAiToolCallDeltas(delta.array("tool_calls"), toolCalls)
+        collectOpenAiToolCallDeltas(delta.array("tool_calls"), toolCalls).forEach { emit(it) }
     }
-    for (toolCall in toolCalls.values.mapNotNull { it.toEvent() }) {
+    for (toolCall in toolCalls.values.mapNotNull { it.toValidatedEvent(OPENAI_PROVIDER_NAME, truncated) }) {
         emit(toolCall)
     }
 }
@@ -191,38 +192,61 @@ private fun JsonObjectBuilder.putOpenAiMessages(request: ModelRequest, model: St
                 put("content", it)
             })
         }
-        for (message in request.messages.withoutToolLoads()) {
-            add(buildJsonObject {
-                when {
-                    message.isAssistantToolCall() -> putAssistantCall(message, assistantReasoningContent(message, model, options))
-                    message.isToolResult() -> {
-                        put("role", "tool")
-                        put("tool_call_id", message.toolCallId)
-                        put("content", message.content)
-                    }
-                    else -> {
-                        put("role", message.role)
-                        putOpenAiContent(message)
-                        if (message.role == "assistant" && !message.reasoningContent.isNullOrBlank()) {
-                            assistantReasoningContent(message, model, options)?.let { put("reasoning_content", it) }
-                        }
-                    }
+        val messages = request.messages.withoutToolLoads()
+        var index = 0
+        while (index < messages.size) {
+            val message = messages[index]
+            if (message.isAssistantToolCall()) {
+                val group = mutableListOf(message)
+                while (index + 1 < messages.size && messages[index + 1].isAssistantToolCall()) {
+                    group += messages[++index]
                 }
-            })
-            message.toolResultImagesFollowUp()?.let { followUp ->
-                add(buildJsonObject {
-                    put("role", followUp.role)
-                    putOpenAiContent(followUp)
-                })
+                add(buildJsonObject { putAssistantCallGroup(group, model, options) })
+            } else {
+                addOpenAiSingleMessage(message, model, options)
             }
+            index++
         }
     }
 }
 
-private fun JsonObjectBuilder.putAssistantCall(message: ModelMessage, reasoningContent: String?) {
+private fun JsonArrayBuilder.addOpenAiSingleMessage(
+    message: ModelMessage,
+    model: String,
+    options: ProviderRequestOptions,
+) {
+    add(buildJsonObject {
+        when {
+            message.isToolResult() -> {
+                put("role", "tool")
+                put("tool_call_id", message.toolCallId)
+                put("content", message.content)
+            }
+            else -> {
+                put("role", message.role)
+                putOpenAiContent(message)
+                if (message.role == "assistant" && !message.reasoningContent.isNullOrBlank()) {
+                    assistantReasoningContent(message, model, options)?.let { put("reasoning_content", it) }
+                }
+            }
+        }
+    })
+    message.toolResultImagesFollowUp()?.let { followUp ->
+        add(buildJsonObject {
+            put("role", followUp.role)
+            putOpenAiContent(followUp)
+        })
+    }
+}
+
+private fun JsonObjectBuilder.putAssistantCallGroup(
+    group: List<ModelMessage>,
+    model: String,
+    options: ProviderRequestOptions,
+) {
     put("role", "assistant")
-    // What the model told the user alongside the call; null when it said nothing.
-    val said = message.content.ifBlank { message.assistantText }.takeIf { it.isNotBlank() }
+    val reasoningContent = group.firstNotNullOfOrNull { assistantReasoningContent(it, model, options) }
+    val said = group.firstNotNullOfOrNull { m -> m.content.ifBlank { m.assistantText }.takeIf { it.isNotBlank() } }
     when {
         reasoningContent != null -> {
             put("content", said.orEmpty())
@@ -232,14 +256,16 @@ private fun JsonObjectBuilder.putAssistantCall(message: ModelMessage, reasoningC
         else -> put("content", JsonNull)
     }
     putJsonArray("tool_calls") {
-        add(buildJsonObject {
-            put("id", message.toolCallId)
-            put("type", "function")
-            put("function", buildJsonObject {
-                put("name", message.toolName)
-                put("arguments", message.toolArgumentsJson ?: "{}")
+        for (message in group) {
+            add(buildJsonObject {
+                put("id", message.toolCallId)
+                put("type", "function")
+                put("function", buildJsonObject {
+                    put("name", message.toolName)
+                    put("arguments", message.toolArgumentsJson ?: "{}")
+                })
             })
-        })
+        }
     }
 }
 
@@ -286,16 +312,32 @@ private fun shouldReplayReasoningContent(model: String): Boolean {
         lower.contains("deepseek-r")
 }
 
-private fun openAiToolCalls(calls: JsonArray?): List<ModelEvent.ToolCall> =
-    calls.orEmpty().mapIndexedNotNull { index, element ->
+private fun openAiToolCalls(calls: JsonArray?): List<ModelEvent.ToolCall> {
+    val seenIds = linkedSetOf<String>()
+    return calls.orEmpty().mapIndexedNotNull { index, element ->
         val call = element as? JsonObject ?: return@mapIndexedNotNull null
         val function = call.obj("function") ?: return@mapIndexedNotNull null
+        val rawArgs = function.rawOrString("arguments") ?: "{}"
+        if (rawArgs.isNotBlank() && runCatching { parseObject(rawArgs) }.isFailure) {
+            throw providerMalformedResponse(
+                OPENAI_PROVIDER_NAME,
+                IllegalStateException("Malformed tool call arguments in OpenAI response."),
+            )
+        }
+        val id = call.string("id")?.takeIf(String::isNotBlank) ?: "openai-tool-call-${Uuid.random()}-$index"
+        if (!seenIds.add(id)) {
+            throw providerMalformedResponse(
+                OPENAI_PROVIDER_NAME,
+                IllegalStateException("Duplicate tool call id '$id' in OpenAI response."),
+            )
+        }
         ModelEvent.ToolCall(
-            id = call.string("id")?.takeIf(String::isNotBlank) ?: "openai-tool-call-${Uuid.random()}-$index",
+            id = id,
             name = function.string("name") ?: return@mapIndexedNotNull null,
-            argumentsJson = function.rawOrString("arguments") ?: "{}",
+            argumentsJson = rawArgs.ifBlank { "{}" },
         )
     }
+}
 
 private fun openAiUrlCitationEvents(message: JsonObject): List<ModelEvent.SearchActivity> {
     val citations = message.array("annotations").urlCitationCount() +
@@ -316,29 +358,58 @@ private fun JsonArray?.urlCitationCount(): Int =
         item.string("type") == "url_citation" || item.obj("url_citation") != null
     }
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 private fun collectOpenAiToolCallDeltas(
     calls: JsonArray?,
     accumulators: MutableMap<Int, OpenAiToolCallAccumulator>,
-) {
-    calls.orEmpty().forEachIndexed { fallbackIndex, element ->
+): List<ModelEvent.ToolCallDelta> {
+    if (calls == null || calls.isEmpty()) return emptyList()
+    val out = mutableListOf<ModelEvent.ToolCallDelta>()
+    calls.forEachIndexed { fallbackIndex, element ->
         val call = element as? JsonObject ?: return@forEachIndexed
         val index = call.int("index") ?: fallbackIndex
         val accumulator = accumulators.getOrPut(index) { OpenAiToolCallAccumulator(id = "openai-tool-call-${Uuid.random()}-$index") }
         call.string("id")?.takeIf(String::isNotBlank)?.let { accumulator.id = it }
         val function = call.obj("function") ?: return@forEachIndexed
-        function.string("name")?.let { accumulator.name = it }
-        function.string("arguments")?.let { accumulator.arguments.append(it) }
+        val nameChunk = function.string("name")
+        val argsChunk = function.string("arguments")
+        if (!nameChunk.isNullOrBlank()) accumulator.name = nameChunk
+        if (argsChunk != null) accumulator.arguments.append(argsChunk)
+        if (!nameChunk.isNullOrBlank() || !argsChunk.isNullOrEmpty()) {
+            out += ModelEvent.ToolCallDelta(accumulator.id, accumulator.name.orEmpty(), argsChunk.orEmpty())
+        }
     }
+    return out
 }
 
 internal data class OpenAiToolCallAccumulator(
     var id: String,
+    var itemId: String? = null,
+    var explicitCallId: String? = null,
     var name: String? = null,
     val arguments: StringBuilder = StringBuilder(),
+    var completed: Boolean = false,
+    var argumentsDone: Boolean = false,
+    var incompleteOrFailed: Boolean = false,
+    var argsConflict: Boolean = false,
 ) {
     fun toEvent(): ModelEvent.ToolCall? {
-        val activeName = name ?: return null
+        val activeName = name?.takeIf { it.isNotBlank() } ?: return null
         return ModelEvent.ToolCall(id, activeName, arguments.toString().ifBlank { "{}" })
+    }
+
+    fun toValidatedEvent(
+        provider: String,
+        truncated: Boolean,
+        requireCompletionEvidence: Boolean = false,
+    ): ModelEvent.ToolCall? {
+        val rawArgs = arguments.toString()
+        val malformedJson = rawArgs.isNotBlank() && runCatching { parseObject(rawArgs) }.isFailure
+        val missingCompletion = requireCompletionEvidence && !completed && !argumentsDone
+        if (malformedJson || incompleteOrFailed || argsConflict || missingCompletion || (truncated && !completed)) {
+            throw providerMalformedResponse(provider, IllegalStateException("Truncated or malformed tool call '${name ?: id}' in stream."))
+        }
+        return toEvent()
     }
 }
 

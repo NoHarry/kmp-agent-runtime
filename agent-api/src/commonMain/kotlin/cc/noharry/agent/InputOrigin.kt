@@ -8,7 +8,6 @@ import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
  * Kept strictly in memory for live policy, hook, approval, and tool-execution decisions:
  * never derived from model-generated tool arguments and never persisted to the session log.
  */
-@ExperimentalAgentRuntimeApi
 sealed interface InputOrigin {
     /** Validated, defensively copied immutable host attributes for this input origin. */
     val attributes: Map<String, String>

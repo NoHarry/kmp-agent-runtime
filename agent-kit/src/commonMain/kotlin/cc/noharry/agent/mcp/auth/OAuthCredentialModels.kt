@@ -265,7 +265,7 @@ data class McpOAuthConfig(
             "allowInteractiveAuth=$allowInteractiveAuth, preferredAuthorizationServer=$preferredAuthorizationServer)"
 
     companion object {
-        const val DEFAULT_CLIENT_NAME = "Android Agent Runtime"
+        const val DEFAULT_CLIENT_NAME = "KMP Agent Runtime"
         const val DEFAULT_TOKEN_REFRESH_SKEW_MILLIS = 60_000L
         const val DEFAULT_MAX_STEP_UP_ATTEMPTS = 2
     }

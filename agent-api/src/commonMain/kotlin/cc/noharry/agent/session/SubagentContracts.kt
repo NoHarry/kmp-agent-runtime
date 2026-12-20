@@ -8,7 +8,6 @@ import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 
 /** Lightweight result returned when a durable child subagent session is spawned and launched. */
-@ExperimentalAgentRuntimeApi
 data class SubagentSpawnOutcome(
     val childSessionId: SessionId,
     val localId: String,
@@ -19,7 +18,6 @@ data class SubagentSpawnOutcome(
 }
 
 /** Terminal outcome returned when awaiting a durable child subagent session. */
-@ExperimentalAgentRuntimeApi
 data class SubagentWaitOutcome(
     val childSessionId: SessionId,
     val localId: String,
@@ -29,7 +27,6 @@ data class SubagentWaitOutcome(
 )
 
 /** Lock-free status summary for one direct child session under a parent session. */
-@ExperimentalAgentRuntimeApi
 data class SubagentInfo(
     val childSessionId: SessionId,
     val parentSessionId: SessionId,
@@ -46,7 +43,6 @@ data class SubagentInfo(
  * in `:agent-kit`) to spawn, create, steer, await, list, and close durable Ring-1 child sessions
  * without depending directly on `:agent-runtime`.
  */
-@ExperimentalAgentRuntimeApi
 interface SubagentHost {
     /** Configured maximum child nesting depth (default `1`, hard cap `2`). */
     val maxSubagentDepth: Int get() = 1

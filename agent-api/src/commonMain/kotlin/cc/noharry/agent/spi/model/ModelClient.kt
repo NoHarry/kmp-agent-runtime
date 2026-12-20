@@ -217,6 +217,16 @@ sealed interface ModelEvent {
         val argumentsJson: String,
     ) : ModelEvent
 
+    /**
+     * Provisional streaming progress emitted while a provider streams tool-call arguments
+     * (e.g. a large `write_file` payload) before the completed [ToolCall] arrives.
+     */
+    data class ToolCallDelta(
+        val id: String,
+        val name: String = "",
+        val argumentsDelta: String = "",
+    ) : ModelEvent
+
     data class UsageDelta(
         val inputTokens: Int = 0,
         val outputTokens: Int = 0,

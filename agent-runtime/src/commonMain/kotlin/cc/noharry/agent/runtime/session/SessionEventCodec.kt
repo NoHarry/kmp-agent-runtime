@@ -113,7 +113,7 @@ internal sealed interface KernelEvent {
         val modelId: String? = null,
         val status: String? = null,
     ) : KernelEvent
-    data class NoticeRecorded(val turnId: TurnId, val kind: NoticeKind, val message: String) : KernelEvent
+    data class NoticeRecorded(val turnId: TurnId, val kind: NoticeKind, val message: String, val modelPromptHint: String? = null) : KernelEvent
     data class TurnFinished(
         val turnId: TurnId, val spanId: String, val status: TurnStatus, val finalResponse: String, val errorCode: String? = null,
         val errorMessage: String? = null, val recoverable: Boolean = false, val usage: Usage? = null,
@@ -213,6 +213,7 @@ internal object SessionEventCodec {
         }.toString()
         is KernelEvent.NoticeRecorded -> EventTypes.NOTICE_RECORDED to buildJsonObject {
             put("turnId", e.turnId.value); put("kind", e.kind.name); put("message", e.message)
+            e.modelPromptHint?.let { put("modelPromptHint", it) }
         }.toString()
         is KernelEvent.TurnFinished -> EventTypes.TURN_FINISHED to encodeTurnFinished(e).toString()
         is KernelEvent.TurnRepaired -> EventTypes.TURN_REPAIRED to buildJsonObject {
@@ -316,7 +317,7 @@ internal object SessionEventCodec {
             TurnId(o.reqStr("turnId")), decodeUsage(o["usage"]!!.jsonObject), o.bool("isTerminal") ?: false,
             o.int("round"), o.long("durationMillis"), o.long("firstEventMillis"), o.str("modelId"), o.str("status"),
         )
-        EventTypes.NOTICE_RECORDED -> KernelEvent.NoticeRecorded(TurnId(o.reqStr("turnId")), NoticeKind.valueOf(o.reqStr("kind")), o.reqStr("message"))
+        EventTypes.NOTICE_RECORDED -> KernelEvent.NoticeRecorded(TurnId(o.reqStr("turnId")), NoticeKind.valueOf(o.reqStr("kind")), o.reqStr("message"), o.str("modelPromptHint"))
         EventTypes.TURN_FINISHED -> KernelEvent.TurnFinished(
             TurnId(o.reqStr("turnId")), o.reqStr("spanId"), TurnStatus.valueOf(o.reqStr("status")), o.reqStr("finalResponse"),
             o.str("errorCode"), o.str("errorMessage"), o.bool("recoverable") ?: false, o["usage"]?.jsonObject?.let(::decodeUsage),

@@ -78,6 +78,7 @@ internal class DefaultTurnHandle(
     internal suspend fun publish(event: TurnEvent) {
         val isTerminal = event is TurnEvent.TurnCompleted || event is TurnEvent.TurnFailed
         val indexed = mutex.withLock {
+            if (finished) return
             val next = IndexedEvent(history.size, event, isTerminal)
             history += next
             if (isTerminal) finished = true

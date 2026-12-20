@@ -1,4 +1,4 @@
-# Android Agent Runtime: agent map
+# KMP Agent Runtime: agent map
 
 Embeddable Kotlin Multiplatform agent runtime (`jvm`, `android`, `iosArm64`, `iosSimulatorArm64`; Kotlin `2.4.21`, JDK 17, Android `minSdk = 26`, pure-Kotlin `.flog` session storage engine, zero SQLite and zero custom cinterops).
 

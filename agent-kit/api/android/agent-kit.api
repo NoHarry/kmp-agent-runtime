@@ -1654,6 +1654,7 @@ public final class cc/noharry/agent/kit/coding/CodingVerificationHook$Companion 
 public final class cc/noharry/agent/kit/coding/ExecutionEvidenceLedger {
 	public fun <init> ()V
 	public final fun currentMutationSeq ()J
+	public final fun hasUnverifiedKill (Ljava/lang/String;)Z
 	public final fun recordMutationAttempt (ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;J)Z
 	public static synthetic fun recordMutationAttempt$default (Lcc/noharry/agent/kit/coding/ExecutionEvidenceLedger;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JILjava/lang/Object;)Z
 	public final fun recordProcessStarted (Ljava/lang/String;Ljava/lang/String;)Lcc/noharry/agent/kit/coding/BackgroundProcessRecord;
@@ -2747,6 +2748,7 @@ public final class cc/noharry/agent/kit/swarm/SwarmToolProvider : cc/noharry/age
 }
 
 public final class cc/noharry/agent/kit/swarm/SwarmToolProvider$Companion {
+	public final fun getINTERNAL_COORDINATION_TOOLS ()Ljava/util/Set;
 }
 
 public abstract interface class cc/noharry/agent/kit/swarm/SwarmWakeBindingFactory {

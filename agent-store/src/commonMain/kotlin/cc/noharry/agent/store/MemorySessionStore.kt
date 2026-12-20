@@ -2,7 +2,6 @@ package cc.noharry.agent.store
 
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
-import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -11,7 +10,6 @@ import kotlinx.coroutines.sync.withLock
  * Enforces active-only leases, monotonic epoch fencing, idempotent receipts, optimistic heads, atomic commits,
  * durable work lifecycle, user title precedence, permanent deletion tombstones, stream-scoped objects, and queries.
  */
-@ExperimentalAgentRuntimeApi
 class MemorySessionStore : SessionStore {
     private val mutex = Mutex()
     private val trees = linkedMapOf<TreeId, MemoryTreeState>()

@@ -1,8 +1,10 @@
 package cc.noharry.agent.kit.coding
 
+import cc.noharry.agent.ItemStatus
 import cc.noharry.agent.session.CompletionCheckContext
 import cc.noharry.agent.session.CompletionDecision
 import cc.noharry.agent.session.SessionId
+import cc.noharry.agent.session.ToolOutcomeEvent
 import cc.noharry.agent.session.TurnId
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -199,5 +201,133 @@ class CodingHarnessTest {
             ToolSchemaHints.validateAndCoerce(schema, """{"id":"42","count":1e19}"""),
         )
         assertTrue(unsafe.hints.any { it.path == "$.count" })
+    }
+
+    @Test
+    fun trustedVerificationAllowsPipesInSubstitutionsAndQuotesButRejectsTopLevelMasks() {
+        val trusted = listOf(
+            """test ! -e index.html && echo "entries=$(find . -mindepth 1 | wc -l)"""",
+            """test ! -e index.html && echo entries=$(find . -mindepth 1 | wc -l)""",
+            """test "$(find . -mindepth 1 | wc -l)" -eq 0""",
+            """[ ! -e index.html ] && echo "$(ls -A | wc -l)"""",
+            """[[ ! -e index.html ]] && echo 'ok|done'""",
+            """test ! -e index.html && echo "entries=`find . -mindepth 1 | wc -l`"""",
+            """pytest -k "foo|bar"""",
+            """node -e 'if (a || b) process.exit(0)'""",
+            """COUNT=$(find . -mindepth 1 | wc -l) && test "${'$'}COUNT" -eq 0""",
+            """diff <(find a | sort) <(find b | sort)""",
+            """pytest tests/ # don't fail""",
+        )
+        for (cmd in trusted) {
+            assertTrue(isTrustedVerificationCommand(cmd), "Expected trusted verification command: $cmd")
+        }
+
+        val untrusted = listOf(
+            """pytest | tail -n 5""",
+            """cmd | true""",
+            """test ! -e index.html && pytest | tail -n 5""",
+            """pytest || true""",
+            """test ! -e index.html && (pytest || true)""",
+            """echo "entries=$(find . -mindepth 1 | wc -l)"""",
+            """ls && echo "entries=$(find . -mindepth 1 | wc -l)"""",
+            """COUNT=$(find . -mindepth 1 | wc -l) && echo "${'$'}COUNT"""",
+            """test ! -e index.html && cat <<EOF > a.txt""",
+            """pytest && touch foo.txt""",
+            """pytest && echo ok > result.txt""",
+            """env cp a.txt b.txt""",
+            """sudo touch foo.txt""",
+            """nice rm -f foo.txt""",
+            """find . -name '*.tmp' -delete""",
+            """pytest "unclosed | true""",
+            """# pytest tests/""",
+        )
+        for (cmd in untrusted) {
+            assertFalse(isTrustedVerificationCommand(cmd), "Expected untrusted verification command: $cmd")
+        }
+        assertTrue(isTrustedVerificationCommand("""mkdir -p build && pytest tests/"""))
+    }
+
+    @Test
+    fun trustedCompoundVerificationClearsLedgerDebt() {
+        val ledger = ExecutionEvidenceLedger()
+        ledger.recordMutationAttempt(1, "c1", "index.html", "delete_file", succeeded = true)
+        val check = ledger.recordVerificationCheck(
+            2, "c2", """test ! -e index.html && echo "entries=$(find . -mindepth 1 | wc -l)"""",
+            passed = true, exitCode = 0,
+        )
+        assertTrue(check.countsAsVerification)
+        assertFalse(ledger.snapshot().needsVerification)
+    }
+
+    @Test
+    fun terminationUnverifiedAndWorkspaceMutatedFlagPreserveDebt() = runTest {
+        val hook = CodingVerificationHook()
+        val sid = SessionId("s-term")
+        val tid = TurnId("t-term")
+        hook.onToolOutcome(
+            ToolOutcomeEvent(sid, tid, 1, "c1", "shell", "sh", "op1", """{"command":"sleep 99"}""", """{"status":"running","process_id":"p1"}""", ItemStatus.COMPLETED),
+        )
+        hook.onToolOutcome(
+            ToolOutcomeEvent(
+                sid, tid, 2, "c2", "kill_process", "sh", "op2", """{"process_id":"p1"}""",
+                """{"code":"TERMINATION_UNVERIFIED","exited":true,"running":false,"status":"exited"}""",
+                ItemStatus.FAILED, errorCode = "TERMINATION_UNVERIFIED",
+            ),
+        )
+        // A plain poll reporting running=false without explicit termination_verified=true must NOT clear an unverified kill.
+        hook.onToolOutcome(
+            ToolOutcomeEvent(
+                sid, tid, 3, "c3", "poll_process", "sh", "op3", """{"process_id":"p1"}""",
+                """{"running":false,"status":"exited"}""", ItemStatus.COMPLETED,
+            ),
+        )
+        assertTrue(hook.evidenceSnapshot().runningProcesses.isNotEmpty())
+        hook.onToolOutcome(
+            ToolOutcomeEvent(
+                sid, tid, 4, "c4", "shell", "sh", "op4", """{"command":"pytest"}""",
+                """{"ok":true,"exit_code":0,"workspace_mutated":true}""", ItemStatus.COMPLETED,
+            ),
+        )
+        assertTrue(hook.evidenceSnapshot().needsVerification)
+    }
+
+    @Test
+    fun unobservedMutatingShellRestoresVerificationDebtAfterCleanVerify() = runTest {
+        val hook = CodingVerificationHook()
+        val sid = SessionId("s-mut"); val tid = TurnId("t-mut")
+        hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 1, "c1", "write_file", "fs", "op1", """{"path":"a.txt"}""", """{"ok":true}""", ItemStatus.COMPLETED))
+        assertTrue(hook.evidenceSnapshot().needsVerification)
+        hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 2, "c2", "shell", "sh", "op2", """{"command":"pytest"}""", """{"ok":true,"exit_code":0,"workspace_mutated":false}""", ItemStatus.COMPLETED))
+        assertFalse(hook.evidenceSnapshot().needsVerification)
+        hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 3, "c3", "shell", "sh", "op3", """{"command":"cp a.txt b.txt || true"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertTrue(hook.evidenceSnapshot().needsVerification)
+        hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 4, "c4", "shell", "sh", "op4", """{"command":"pytest"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertFalse(hook.evidenceSnapshot().needsVerification)
+        hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 5, "c5", "shell", "sh", "op5", """{"command":"echo hi | tee c.txt"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertTrue(hook.evidenceSnapshot().needsVerification)
+    }
+
+    @Test
+    fun gitGlobalFlagsAndSudoBooleanFlagsPreserveVerificationDebt() = runTest {
+        val sid = SessionId("s-flags"); val tid = TurnId("t-flags")
+        val commands = listOf(
+            "env cp a b", "git restore file", "git -C . restore file",
+            "sudo -n cp a b", "git -C . status", "git switch topic", "git -C . switch topic", "git branch -D tmp",
+        )
+        for (cmd in commands) {
+            val hook = CodingVerificationHook()
+            hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 1, "m1", "write_file", "fs", "op1", """{"path":"a"}""", """{"ok":true}""", ItemStatus.COMPLETED))
+            hook.onToolOutcome(ToolOutcomeEvent(sid, tid, 2, "s1", "shell", "sh", "op2", """{"command":"$cmd"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+            assertTrue(hook.evidenceSnapshot().needsVerification, "Expected needsVerification=true for '$cmd'")
+        }
+        val cleanHook = CodingVerificationHook()
+        cleanHook.onToolOutcome(ToolOutcomeEvent(sid, tid, 1, "m1", "write_file", "fs", "op1", """{"path":"a"}""", """{"ok":true}""", ItemStatus.COMPLETED))
+        cleanHook.onToolOutcome(ToolOutcomeEvent(sid, tid, 2, "v1", "shell", "sh", "op2", """{"command":"pytest"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertFalse(cleanHook.evidenceSnapshot().needsVerification)
+        cleanHook.onToolOutcome(ToolOutcomeEvent(sid, tid, 3, "b1", "shell", "sh", "op3", """{"command":"git -C . branch --show-current"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        cleanHook.onToolOutcome(ToolOutcomeEvent(sid, tid, 4, "b2", "shell", "sh", "op4", """{"command":"git -c core.pager=cat branch --list"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertFalse(cleanHook.evidenceSnapshot().needsVerification)
+        cleanHook.onToolOutcome(ToolOutcomeEvent(sid, tid, 5, "g1", "shell", "sh", "op5", """{"command":"git -C . switch topic"}""", """{"ok":true,"exit_code":0}""", ItemStatus.COMPLETED))
+        assertTrue(cleanHook.evidenceSnapshot().needsVerification)
     }
 }

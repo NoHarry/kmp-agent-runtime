@@ -6,7 +6,7 @@ package cc.noharry.agent.spi
  */
 @RequiresOptIn(
     level = RequiresOptIn.Level.ERROR,
-    message = "This is internal to the Android agent runtime and may change or go in any release.",
+    message = "This is internal to KMP Agent Runtime and may change or go in any release.",
 )
 @Retention(AnnotationRetention.BINARY)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY, AnnotationTarget.CONSTRUCTOR)

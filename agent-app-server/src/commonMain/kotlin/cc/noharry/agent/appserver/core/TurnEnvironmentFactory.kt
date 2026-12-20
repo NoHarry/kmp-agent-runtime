@@ -1,7 +1,10 @@
+@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
+
 package cc.noharry.agent.appserver.core
 
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.TurnOptions
+import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.SandboxMode as ProtocolSandboxMode
 import cc.noharry.agent.appserver.config.CanonicalEndpoint
@@ -10,6 +13,7 @@ import cc.noharry.agent.appserver.config.ProfileConfigStore
 import cc.noharry.agent.appserver.config.ServerConfigSnapshot
 import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
 import cc.noharry.agent.appserver.plugin.PluginKernel
+import cc.noharry.agent.kit.swarm.SwarmToolProvider
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.CompletionHook
 import cc.noharry.agent.session.ContextContributor
@@ -36,11 +40,14 @@ import cc.noharry.agent.store.TreeId
 import cc.noharry.agent.store.TreeLease
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Immutable per-turn snapshot captured at `turn/start` so mid-turn config reloads never disrupt in-flight turns. */
 internal data class TurnEnvironment(
@@ -119,6 +126,7 @@ internal class TurnEnvironmentFactory(
             turnLifecycleHook = bridgeTurnLifecycleHooks(hostLifecycleHooks + pluginCaps.turnLifecycleHooks),
             requestId = requestId, maxToolCallsPerTurn = maxToolCallsPerTurn ?: defaultMaxToolCallsPerTurn,
             reasoningEffort = effectiveEffort, requiredProviderIds = effectiveRequired,
+            approvalPolicy = effectivePolicy.approvalPolicy,
         )
         val options = TurnOptions(turnId = null, model = resolved.modelRef, approvalPolicy = effectivePolicy.approvalPolicy, userReachable = effectivePolicy.interactive)
         return TurnEnvironment(snap.revision, resolved.canonicalEndpoint, resolved.modelRef, effectivePolicy, options, binding)
@@ -148,8 +156,11 @@ internal class TurnEnvironmentFactory(
         ToolPolicyEvaluator { toolName, toolRisk, sourceTrust, _, providerId ->
             val shortName = toolName.substringAfter("__").lowercase()
             val domain = if ("__" in toolName) toolName.substringBefore("__") else shortName
-            val trustedAuto = sourceTrust == ToolExecutionTrustLevel.UNTRUSTED_MCP &&
-                providerId in staticTrustedAutoApproveProviderIds
+            val isInternalSwarmTool = sourceTrust == ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY &&
+                providerId == SwarmToolProvider.DEFAULT_PROVIDER_ID &&
+                shortName in SwarmToolProvider.INTERNAL_COORDINATION_TOOLS
+            val trustedAuto = isInternalSwarmTool ||
+                (sourceTrust == ToolExecutionTrustLevel.UNTRUSTED_MCP && providerId in staticTrustedAutoApproveProviderIds)
             val ctx = ToolPermissionContext(
                 toolName, toolRisk, domain, isShellTool(shortName), isFileEditTool(shortName, toolRisk),
                 untrustedPackage = sourceTrust == ToolExecutionTrustLevel.UNTRUSTED_MCP,
@@ -165,19 +176,34 @@ internal class TurnEnvironmentFactory(
     private fun bridgeTurnLifecycleHooks(hooks: List<HostTurnLifecycleHook>): TurnLifecycleHook? {
         if (hooks.isEmpty()) return null
         return object : TurnLifecycleHook {
+            private val entered = mutableListOf<HostTurnLifecycleHook>()
             override suspend fun beforeTurn(sessionId: SessionId, turnId: TurnId, interactive: Boolean) {
-                hooks.forEach { it.beforeTurn(sessionId, turnId, interactive) }
+                entered.clear()
+                try {
+                    for (hook in hooks) {
+                        hook.beforeTurn(sessionId, turnId, interactive)
+                        entered += hook
+                    }
+                } catch (t: Throwable) {
+                    val status = if (t is CancellationException) TurnStatus.INTERRUPTED else TurnStatus.FAILED
+                    val toClose = entered.asReversed().toList()
+                    entered.clear()
+                    withContext(NonCancellable) { toClose.forEach { runCatching { it.afterTurn(sessionId, turnId, status) } } }
+                    throw t
+                }
             }
             override suspend fun afterTurn(sessionId: SessionId, turnId: TurnId, outcome: TurnLifecycleOutcome) {
-                hooks.forEach { runCatching { it.afterTurn(sessionId, turnId, outcome.status) } }
+                val toClose = entered.asReversed().toList()
+                entered.clear()
+                toClose.forEach { runCatching { it.afterTurn(sessionId, turnId, outcome.status) } }
             }
         }
     }
 
     private fun effectiveL1Policy(snap: ServerConfigSnapshot): ProfilePermissionPolicy = ProfilePermissionPolicy(
         maxApprovalPolicy = PermissionIntersector.stricterApproval(baseProfilePolicy.maxApprovalPolicy, toApprovalPolicy(snap.approvalMode)),
-        shellEnabled = baseProfilePolicy.shellEnabled && snap.shellEnabled,
-        fileEditEnabled = baseProfilePolicy.fileEditEnabled && snap.fileEditEnabled,
+        shellEnabled = baseProfilePolicy.shellEnabled && snap.shellEnabled && !snap.planMode,
+        fileEditEnabled = baseProfilePolicy.fileEditEnabled && snap.fileEditEnabled && !snap.planMode,
         sandboxMode = PermissionIntersector.stricterSandbox(baseProfilePolicy.sandboxMode, toSandboxMode(snap.sandboxMode)),
         workspaceRoot = baseProfilePolicy.workspaceRoot,
         trustedPluginPublishers = baseProfilePolicy.trustedPluginPublishers,
@@ -225,24 +251,24 @@ internal class LeaseAwareSessionStore(private val delegate: SessionStore) : Sess
     private suspend fun slot(treeId: TreeId): TreeSlot = mapMutex.withLock { slots.getOrPut(treeId) { TreeSlot() } }
 
     override suspend fun acquire(treeId: TreeId, holderHint: String?): AcquireResult {
-        val result = delegate.acquire(treeId, holderHint)
-        if (result !is AcquireResult.Acquired) return result
-        val raw = result.lease
         val treeSlot = slot(treeId)
-        treeSlot.mutex.withLock {
+        return treeSlot.mutex.withLock {
+            val result = delegate.acquire(treeId, holderHint)
+            if (result !is AcquireResult.Acquired) return@withLock result
+            val raw = result.lease
             if (treeSlot.epoch == null) heldCount.fetchAndAdd(1)
             treeSlot.epoch = raw.epoch
+            AcquireResult.Acquired(
+                object : TreeLease {
+                    override val treeId: TreeId = raw.treeId
+                    override val epoch: Long = raw.epoch
+                    override suspend fun release() = treeSlot.mutex.withLock {
+                        if (treeSlot.epoch == raw.epoch) { treeSlot.epoch = null; heldCount.fetchAndAdd(-1) }
+                        raw.release()
+                    }
+                },
+            )
         }
-        return AcquireResult.Acquired(
-            object : TreeLease {
-                override val treeId: TreeId = raw.treeId
-                override val epoch: Long = raw.epoch
-                override suspend fun release() = treeSlot.mutex.withLock {
-                    if (treeSlot.epoch == raw.epoch) { treeSlot.epoch = null; heldCount.fetchAndAdd(-1) }
-                    raw.release()
-                }
-            },
-        )
     }
 
     suspend fun commitSummaryPatch(treeId: TreeId, holderHint: String, buildChange: (Long) -> SessionChange): CommitResult =

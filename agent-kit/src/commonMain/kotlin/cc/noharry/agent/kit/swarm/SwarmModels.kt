@@ -56,7 +56,7 @@ data class SwarmMemberSpec(
         require(NAME_REGEX.matches(name)) {
             "Swarm member name '$name' must start with a-z/0-9 and use 1..32 of a-z, 0-9, -, _."
         }
-        require(!name.equals("all", ignoreCase = true) && !name.equals("coordinator", ignoreCase = true)) {
+        require(name.lowercase() !in RESERVED_NAMES) {
             "Swarm member name '$name' is reserved."
         }
         require(brief.isNotBlank()) { "Swarm member brief must not be blank." }
@@ -64,6 +64,7 @@ data class SwarmMemberSpec(
 
     companion object {
         private val NAME_REGEX = Regex("""^[a-z0-9][a-z0-9_-]{0,31}$""")
+        private val RESERVED_NAMES = setOf("all", "coordinator", "lead", "root", "main", "parent")
     }
 }
 
@@ -200,7 +201,7 @@ internal object SwarmPromptFormatter {
         appendLine("Assignment:")
         appendLine(spec.brief)
         appendLine()
-        append("When finished or waiting on peers, post your result with `post_message` and call `swarm_wait` as your standalone tool call.")
+        append("When finished or blocked, post a concise report publicly via `post_message` mentioning `@coordinator` (omit `directed_to`; avoid `@all` or peer back-and-forth chatter), then call `swarm_wait` as your standalone final tool call.")
     }
 
     /**
@@ -283,7 +284,7 @@ internal object SwarmPromptFormatter {
 
     private fun fullFooter(omitted: Int, lastSeq: Long): String = buildString {
         if (omitted > 0) appendLine("($omitted additional unread messages queued for subsequent wakes; call read_board with since=$lastSeq.)")
-        append("Act on these messages, post updates via `post_message`, and call `swarm_wait` when idle.")
+        append("Act only on new assignments; post concise updates to `@coordinator` via `post_message`, then call `swarm_wait`.")
     }
 
     private fun compactFooter(omitted: Int, lastSeq: Long): String =

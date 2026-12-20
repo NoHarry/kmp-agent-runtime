@@ -170,8 +170,8 @@ class BoardService(
         val effectiveOpId = operationId?.takeIf { it.isNotBlank() } ?: "board:msg:$effectiveMsgId"
         val senderName = fromName ?: snap.members[fromMemberId]?.name ?: fromMemberId
         val (resolvedMentions, broadcastAll) = resolveMentions(body, fromMemberId, snap)
-        val resolvedDirected = directedTo?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            snap.activeMemberByName(raw)?.memberId ?: raw
+        val resolvedDirected = directedTo?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { raw ->
+            snap.activeMemberByName(raw)?.memberId ?: if (isCoordinatorAlias(raw, treeId)) "coordinator" else raw
         }
         val payload = buildJsonObject {
             put("messageId", effectiveMsgId); put("fromMemberId", fromMemberId); put("fromName", senderName)
@@ -369,6 +369,11 @@ class BoardService(
                 ),
             )
         }
+
+        private fun isCoordinatorAlias(raw: String, treeId: TreeId): Boolean =
+            raw == treeId.value || raw.lowercase() in COORDINATOR_ALIASES
+
+        private val COORDINATOR_ALIASES: Set<String> = setOf("coordinator", "lead", "root", "parent", "main")
 
         private fun stableContributionDigest(c: ExtensionContribution): String {
             var h = -3750763034362895579L

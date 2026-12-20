@@ -7,6 +7,8 @@ import cc.noharry.agent.session.ExtensionDurability
 import cc.noharry.agent.session.SessionCursor
 import cc.noharry.agent.session.SessionEvent
 import cc.noharry.agent.session.SessionId
+import cc.noharry.agent.session.SessionItem
+import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.store.AcquireResult
 import cc.noharry.agent.store.CommitResult
@@ -86,8 +88,43 @@ internal class TreeCoordinator(
     private val activeTrees = hashMapOf<TreeId, ActiveTree>()
     private val pendingAcquires = hashMapOf<TreeId, CompletableDeferred<AcquireResult>>()
     private val closingTrees = hashMapOf<TreeId, CompletableDeferred<Unit>>()
-    private val sessionSubscribers = hashMapOf<Pair<TreeId, StreamId>, LinkedHashSet<Channel<SessionEvent>>>()
+    private val sessionSubscribers = hashMapOf<Pair<TreeId, StreamId>, LinkedHashSet<Channel<LiveSessionDelivery>>>()
     private val streamSubscribers = hashMapOf<Pair<TreeId, StreamId>, LinkedHashSet<Channel<StoredEvent>>>()
+
+    private data class LiveSessionDelivery(val event: SessionEvent, val strictlyOrderedBySeq: Boolean)
+
+    private class LiveCursorFilter(
+        private val replayMaxSeq: Long,
+        private val replayedKeys: MutableSet<String>,
+    ) {
+        private var lastTurnSeq: Long = replayMaxSeq
+        private var lastCommittedSeq: Long = replayMaxSeq
+
+        fun accept(delivery: LiveSessionDelivery): Boolean {
+            val live = delivery.event
+            if (delivery.strictlyOrderedBySeq) {
+                if (live.cursor.seq <= lastCommittedSeq) return false
+                lastCommittedSeq = live.cursor.seq
+                if (live is SessionEvent.Turn) {
+                    val key = TreeCommitHelpers.turnEventDedupKey(live)
+                    if (key != null && key in replayedKeys) return false
+                    advanceTurnSeq(live.cursor.seq)
+                }
+                return true
+            }
+            if (live !is SessionEvent.Turn) return true
+            val key = TreeCommitHelpers.turnEventDedupKey(live)
+            if (key != null && key in replayedKeys) return false
+            if (live.cursor.seq < lastTurnSeq) return false
+            advanceTurnSeq(live.cursor.seq)
+            return true
+        }
+
+        private fun advanceTurnSeq(seq: Long) {
+            lastTurnSeq = maxOf(lastTurnSeq, seq)
+            if (replayedKeys.isNotEmpty() && lastTurnSeq > replayMaxSeq) replayedKeys.clear()
+        }
+    }
 
     private class ActiveTree(
         val treeId: TreeId,
@@ -190,30 +227,52 @@ internal class TreeCoordinator(
         )
     }
 
-    suspend fun emitLive(treeId: TreeId, event: SessionEvent) {
+    suspend fun emitLive(treeId: TreeId, event: SessionEvent, strictlyOrderedBySeq: Boolean = false) {
         val key = treeId to StreamId.forSession(event.sessionId)
         val subs = mutex.withLock { sessionSubscribers[key]?.toList().orEmpty() }
-        subs.forEach { it.trySend(event) }
+        val delivery = LiveSessionDelivery(event, strictlyOrderedBySeq)
+        subs.forEach { it.trySend(delivery) }
     }
 
     /** Lossless lock-free replay from `after` cursor followed by deduplicated live events (cancelling collector never stops turns). */
     fun eventsFlow(sessionId: SessionId, treeId: TreeId, after: SessionCursor? = null): Flow<SessionEvent> = flow {
         val stream = StreamId.forSession(sessionId)
         val key = treeId to stream
-        val liveQueue = Channel<SessionEvent>(Channel.UNLIMITED)
+        val liveQueue = Channel<LiveSessionDelivery>(Channel.UNLIMITED)
         mutex.withLock { sessionSubscribers.getOrPut(key) { linkedSetOf() }.add(liveQueue) }
         try {
-            var lastSeq = after?.seq ?: 0L
-            for (ev in store.loadEvents(treeId, stream, afterSeq = lastSeq)) {
-                lastSeq = maxOf(lastSeq, ev.seq)
-                TreeCommitHelpers.toReplaySessionEvent(sessionId, ev, redactor, includeTurnLifecycle = true)?.let { emit(it) }
+            var replayMaxSeq = after?.seq ?: 0L
+            val replayStarts = linkedMapOf<Pair<TurnId, String>, SessionItem.ToolCall>()
+            val replayedKeys = hashSetOf<String>()
+            val loaded = store.loadEvents(treeId, stream, afterSeq = replayMaxSeq)
+            seedMidPairSynthesizedStart(treeId, stream, replayMaxSeq, loaded.firstOrNull(), replayStarts)
+            for (ev in loaded) {
+                replayMaxSeq = maxOf(replayMaxSeq, ev.seq)
+                TreeCommitHelpers.toReplaySessionEvent(sessionId, ev, redactor, includeTurnLifecycle = true, replayStarts)?.let { replayed ->
+                    TreeCommitHelpers.turnEventDedupKey(replayed)?.let(replayedKeys::add)
+                    emit(replayed)
+                }
             }
-            for (live in liveQueue) {
-                val allow = if (live is SessionEvent.Turn) live.cursor.seq >= lastSeq else live.cursor.seq > lastSeq
-                if (allow) { lastSeq = maxOf(lastSeq, live.cursor.seq); emit(live) }
+            val filter = LiveCursorFilter(replayMaxSeq, replayedKeys)
+            for (delivery in liveQueue) {
+                if (filter.accept(delivery)) emit(delivery.event)
             }
         } finally {
             unregisterSubscriber(sessionSubscribers, key, liveQueue)
+        }
+    }
+
+    private suspend fun seedMidPairSynthesizedStart(
+        treeId: TreeId,
+        stream: StreamId,
+        afterSeq: Long,
+        firstLoaded: StoredEvent?,
+        replayStarts: MutableMap<Pair<TurnId, String>, SessionItem.ToolCall>,
+    ) {
+        if (afterSeq <= 0L || firstLoaded == null || firstLoaded.seq != afterSeq + 1L) return
+        val resultKey = TreeCommitHelpers.synthesizedToolResultKey(firstLoaded) ?: return
+        store.readEvent(treeId, stream, afterSeq)?.let { prev ->
+            TreeCommitHelpers.trackMatchingSynthesizedStart(prev, resultKey, redactor, replayStarts)
         }
     }
 
@@ -373,6 +432,8 @@ internal class TreeCoordinator(
     private suspend fun emitCommittedEvents(treeId: TreeId, req: TreeCommitRequest, assignedSeqs: Map<StreamId, Long>) {
         val countsByStream = req.events.groupingBy { it.streamId }.eachCount()
         val seenByStream = hashMapOf<StreamId, Int>()
+        val sameCommitToolKeys = TreeCommitHelpers.sameCommitSynthesizedToolKeys(req.events)
+        val synthesizedStarts = linkedMapOf<Pair<StreamId, String>, SessionItem.ToolCall>()
         for (ev in req.events) {
             val endSeq = assignedSeqs[ev.streamId] ?: continue
             val total = countsByStream[ev.streamId] ?: 1
@@ -380,12 +441,12 @@ internal class TreeCoordinator(
             seenByStream[ev.streamId] = idx + 1
             val seq = endSeq - total + 1 + idx
             val stored = StoredEvent(ev.streamId, seq, 1L, ev.turnId, ev.spanId, ev.type, ev.recordedAtEpochMillis, ev.payloadJson)
+            if (ev.streamId.value !in SessionDirectory.RESERVED_SESSION_IDS) {
+                TreeCommitHelpers.toLiveCommittedSessionEvent(SessionId(ev.streamId.value), stored, redactor, sameCommitToolKeys, synthesizedStarts)
+                    ?.let { emitLive(treeId, it, strictlyOrderedBySeq = true) }
+            }
             val streamSubs = mutex.withLock { streamSubscribers[treeId to ev.streamId]?.toList().orEmpty() }
             streamSubs.forEach { it.trySend(stored) }
-            if (ev.streamId.value !in SessionDirectory.RESERVED_SESSION_IDS) {
-                TreeCommitHelpers.toReplaySessionEvent(SessionId(ev.streamId.value), stored, redactor, includeTurnLifecycle = false)
-                    ?.let { emitLive(treeId, it) }
-            }
         }
     }
 }

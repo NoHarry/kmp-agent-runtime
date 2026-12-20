@@ -90,38 +90,72 @@ internal fun openAiResponsesEvents(response: HttpResponse): List<ModelEvent> {
     requireProviderSuccess(OPENAI_PROVIDER_NAME, response)
     val root = parseProviderObject(OPENAI_PROVIDER_NAME, response.body.decodeToString())
     root.checkResponseFailure()
+    val incomplete = root.string("status") == "incomplete"
     return buildList {
         root.modelResponseMetadata()?.let { add(it) }
         addUsage(root.obj("usage")?.modelUsageDelta() ?: root.modelUsageDelta())
         var hasOutputText = false
+        val seenCallIds = linkedSetOf<String>()
+        val seenItemIds = linkedSetOf<String>()
         root.array("output").orEmpty().forEach { element ->
             val item = element as? JsonObject ?: return@forEach
+            if (item.string("type") == "function_call") {
+                validateNonStreamFunctionCall(item, incomplete, seenCallIds, seenItemIds)
+            }
             hasOutputText = appendOpenAiResponseItem(item) || hasOutputText
         }
         if (!hasOutputText) addText(root.string("output_text"))
     }
 }
 
+private fun validateNonStreamFunctionCall(
+    item: JsonObject,
+    incomplete: Boolean,
+    seenCallIds: MutableSet<String>,
+    seenItemIds: MutableSet<String>,
+) {
+    val args = item.string("arguments").orEmpty()
+    val badArgs = args.isNotBlank() && runCatching { parseObject(args) }.isFailure
+    val itemStatus = item.string("status")
+    if (badArgs || itemStatus == "incomplete" || itemStatus == "failed" || itemStatus == "in_progress" || (incomplete && itemStatus != "completed")) {
+        throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Incomplete or malformed function_call in response."))
+    }
+    val callId = item.string("call_id")?.takeIf(String::isNotBlank) ?: item.string("id")?.takeIf(String::isNotBlank)
+    if (callId != null && !seenCallIds.add(callId)) {
+        throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Duplicate function_call call_id '$callId' in response."))
+    }
+    val itemId = item.string("id")?.takeIf(String::isNotBlank)
+    if (itemId != null && !seenItemIds.add(itemId)) {
+        throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Duplicate function_call id '$itemId' in response."))
+    }
+}
+
 internal fun openAiResponsesStreamEvents(events: Flow<HttpEvent>): Flow<ModelEvent> = flow {
-    val toolCalls = linkedMapOf<String, OpenAiToolCallAccumulator>()
+    val toolCalls = ResponsesToolCalls()
     val emittedSearchItems = linkedSetOf<String>()
     var lastMetadata: ModelResponseMetadata? = null
+    var incomplete = false
     providerSseEvents(OPENAI_PROVIDER_NAME, events).collect { event ->
         val root = parseProviderObject(OPENAI_PROVIDER_NAME, event.data)
         root.checkResponseFailure(event.name)
-        root.modelResponseMetadata()
-            ?.takeIf { it != lastMetadata }
-            ?.let {
-                emit(it)
-                lastMetadata = it
-            }
+        if (event.name == "response.incomplete" || root.string("type") == "response.incomplete" ||
+            root.obj("response")?.string("status") == "incomplete"
+        ) {
+            incomplete = true
+        }
+        root.modelResponseMetadata()?.takeIf { it != lastMetadata }?.let { emit(it); lastMetadata = it }
         responseStreamUsage(root)?.let { emit(it) }
         responseStreamThinking(root)?.toThinkingDelta()?.let { emit(it) }
         responseStreamText(root)?.toTextDelta()?.let { emit(it) }
         responseStreamSearchActivity(root, emittedSearchItems)?.let { emit(it) }
-        collectOpenAiResponseToolDelta(root, toolCalls)
+        applyResponseOutputStatuses(event.name, root, toolCalls, incomplete)
+        collectOpenAiResponseToolDelta(root, toolCalls)?.let { emit(it) }
     }
-    for (toolCall in toolCalls.values.mapNotNull { it.toEvent() }) {
+    val seenIds = linkedSetOf<String>()
+    for (toolCall in toolCalls.values().mapNotNull { it.toValidatedEvent(OPENAI_PROVIDER_NAME, incomplete, requireCompletionEvidence = true) }) {
+        if (!seenIds.add(toolCall.id)) {
+            throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Duplicate tool call id '${toolCall.id}' in Responses stream."))
+        }
         emit(toolCall)
     }
 }
@@ -143,13 +177,14 @@ private fun JsonObject.checkResponseFailure(eventName: String? = null) {
     if (status != null && status in 400..599) {
         throw providerHttpFailure(OPENAI_PROVIDER_NAME, status, detail.encodeToByteArray())
     }
-    val kind = when (code) {
-        "invalid_api_key", "authentication_error" -> RuntimeErrorCode.PROVIDER_AUTH_FAILED
-        "insufficient_quota" -> RuntimeErrorCode.PROVIDER_QUOTA_EXCEEDED
-        "rate_limit_exceeded", "rate_limit_error" -> RuntimeErrorCode.PROVIDER_RATE_LIMITED
-        "context_length_exceeded" -> RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED
-        "invalid_request_error", "invalid_prompt" -> RuntimeErrorCode.PROVIDER_HTTP_ERROR
-        "timeout" -> RuntimeErrorCode.PROVIDER_TIMEOUT
+    val kind = when {
+        code == "context_length_exceeded" || isContextWindowExceededDetail(detail) ->
+            RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED
+        code == "invalid_api_key" || code == "authentication_error" -> RuntimeErrorCode.PROVIDER_AUTH_FAILED
+        code == "insufficient_quota" -> RuntimeErrorCode.PROVIDER_QUOTA_EXCEEDED
+        code == "rate_limit_exceeded" || code == "rate_limit_error" -> RuntimeErrorCode.PROVIDER_RATE_LIMITED
+        code == "invalid_request_error" || code == "invalid_prompt" -> RuntimeErrorCode.PROVIDER_HTTP_ERROR
+        code == "timeout" -> RuntimeErrorCode.PROVIDER_TIMEOUT
         else -> RuntimeErrorCode.PROVIDER_SERVER_ERROR
     }
     throw providerResponseFailure(OPENAI_PROVIDER_NAME, kind, detail)
@@ -189,52 +224,258 @@ private fun responseStreamSearchActivity(
     )
 }
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 private fun collectOpenAiResponseToolDelta(
     root: JsonObject,
-    accumulators: MutableMap<String, OpenAiToolCallAccumulator>,
-) {
+    accumulators: ResponsesToolCalls,
+): ModelEvent.ToolCallDelta? {
     val item = root.obj("item")
     when (root.string("type")) {
-        "response.output_item.added" -> collectOpenAiResponseToolItem(item, accumulators)
-        "response.output_item.done" -> collectOpenAiResponseToolItem(item, accumulators)
+        "response.output_item.added" -> collectOpenAiResponseToolItem(item, accumulators, markCompleted = false)?.let { return it }
+        "response.output_item.done" -> collectOpenAiResponseToolItem(item, accumulators, markCompleted = true)
         "response.function_call_arguments.delta" -> {
-            val accumulator = root.responseToolAccumulator(accumulators)
-            root.string("delta")?.let { accumulator.arguments.append(it) }
+            val accumulator = accumulators.resolve(root.string("item_id") ?: root.string("id"), root.string("call_id"), root.string("name"))
+            val chunk = root.string("delta").orEmpty()
+            if (chunk.isNotEmpty()) {
+                accumulator.arguments.append(chunk)
+                accumulator.completed = false
+                accumulator.argumentsDone = false
+                return ModelEvent.ToolCallDelta(accumulator.id, accumulator.name.orEmpty(), chunk)
+            }
         }
         "response.function_call_arguments.done" -> {
-            val accumulator = root.responseToolAccumulator(accumulators)
-            root.string("arguments")?.let { arguments ->
-                accumulator.arguments.clear()
-                accumulator.arguments.append(arguments)
+            val accumulator = accumulators.resolve(root.string("item_id") ?: root.string("id"), root.string("call_id"), root.string("name"))
+            val rawArgs = root.string("arguments")
+            if (rawArgs != null) {
+                applyAuthoritativeTerminalArguments(accumulator, rawArgs)
+                accumulator.argumentsDone = true
             }
         }
     }
+    return null
 }
 
+@OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
 private fun collectOpenAiResponseToolItem(
     item: JsonObject?,
-    accumulators: MutableMap<String, OpenAiToolCallAccumulator>,
-) {
-    if (item?.string("type") != "function_call") return
-    val key = item.string("id") ?: item.string("call_id") ?: "openai-response-tool-call"
-    val accumulator = accumulators.getOrPut(key) { OpenAiToolCallAccumulator(id = key) }
-    item.string("call_id")?.let { accumulator.id = it }
-    item.string("name")?.let { accumulator.name = it }
-    item.string("arguments")?.takeIf { it.isNotBlank() }?.let { arguments ->
+    accumulators: ResponsesToolCalls,
+    markCompleted: Boolean,
+): ModelEvent.ToolCallDelta? {
+    if (item?.string("type") != "function_call") return null
+    val accumulator = accumulators.resolve(item.string("id"), item.string("call_id"), item.string("name"))
+    val rawArgs = item.string("arguments")
+    val args = rawArgs?.takeIf { it.isNotBlank() }
+    if (markCompleted) {
+        applyAuthoritativeTerminalArguments(accumulator, rawArgs)
+    } else if (args != null) {
+        if (args != accumulator.arguments.toString()) {
+            accumulator.completed = false
+            accumulator.argumentsDone = false
+        }
         accumulator.arguments.clear()
-        accumulator.arguments.append(arguments)
+        accumulator.arguments.append(args)
+    }
+    val status = item.string("status")
+    when {
+        status == "incomplete" || status == "failed" || (markCompleted && status == "in_progress") -> {
+            accumulator.incompleteOrFailed = true
+            accumulator.completed = false
+            accumulator.argumentsDone = false
+        }
+        !markCompleted && status == "in_progress" -> {
+            accumulator.completed = false
+            accumulator.argumentsDone = false
+        }
+        markCompleted -> {
+            accumulator.completed = status == null || status == "completed"
+            if (accumulator.completed) accumulator.argumentsDone = true
+        }
+    }
+    return accumulator.name?.takeIf { it.isNotBlank() }?.let { ModelEvent.ToolCallDelta(accumulator.id, it, args.orEmpty()) }
+}
+
+private fun applyResponseOutputStatuses(
+    eventName: String?,
+    root: JsonObject,
+    accumulators: ResponsesToolCalls,
+    responseIncomplete: Boolean,
+) {
+    val resp = root.obj("response") ?: return
+    val type = root.string("type") ?: eventName
+    val respStatus = resp.string("status")
+    val isTerminalCompleted = type == "response.completed" || respStatus == "completed"
+    val isTerminalIncomplete = responseIncomplete || type == "response.incomplete" || respStatus == "incomplete"
+    val isTerminalFailed = type == "response.failed" || respStatus == "failed"
+    val isTerminalFrame = isTerminalCompleted || isTerminalIncomplete || isTerminalFailed
+    val seenFrameCalls = linkedSetOf<String>()
+    val seenFrameItems = linkedSetOf<String>()
+    resp.array("output").orEmpty().forEach { element ->
+        val item = element as? JsonObject ?: return@forEach
+        if (item.string("type") != "function_call") return@forEach
+        item.string("call_id")?.takeIf { it.isNotBlank() }?.let { cid ->
+            if (!seenFrameCalls.add(cid)) throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Duplicate call_id '$cid' in response.output."))
+        }
+        item.string("id")?.takeIf { it.isNotBlank() }?.let { iid ->
+            if (!seenFrameItems.add(iid)) throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Duplicate item id '$iid' in response.output."))
+        }
+        val acc = accumulators.resolve(item.string("id"), item.string("call_id"), item.string("name"))
+        applyOutputFunctionCallStatus(acc, item.string("arguments"), item.string("status"), isTerminalFrame, isTerminalCompleted)
     }
 }
 
-private fun JsonObject.responseToolAccumulator(
-    accumulators: MutableMap<String, OpenAiToolCallAccumulator>,
-): OpenAiToolCallAccumulator {
-    val key = responseToolKey()
-    return accumulators.getOrPut(key) { OpenAiToolCallAccumulator(id = key) }
+private fun applyOutputFunctionCallStatus(
+    acc: OpenAiToolCallAccumulator,
+    args: String?,
+    status: String?,
+    isTerminalFrame: Boolean,
+    isTerminalCompleted: Boolean,
+) {
+    val argsChanged = args != null && args.isNotEmpty() && args != acc.arguments.toString()
+    if (!isTerminalFrame) {
+        if (status == "incomplete" || status == "failed") {
+            acc.incompleteOrFailed = true; acc.completed = false; acc.argumentsDone = false
+        } else if (status == "in_progress" || argsChanged) {
+            acc.completed = false; acc.argumentsDone = false
+        }
+        if (args != null && (args.isNotEmpty() || acc.arguments.isEmpty())) {
+            acc.arguments.clear(); acc.arguments.append(args)
+        }
+        return
+    }
+    applyAuthoritativeTerminalArguments(acc, args)
+    when {
+        status == "incomplete" || status == "failed" || status == "in_progress" -> {
+            acc.incompleteOrFailed = true; acc.completed = false; acc.argumentsDone = false
+        }
+        status == "completed" || (isTerminalCompleted && status == null) -> {
+            acc.completed = true; acc.argumentsDone = true
+        }
+        else -> { acc.incompleteOrFailed = true; acc.completed = false; acc.argumentsDone = false }
+    }
 }
 
-private fun JsonObject.responseToolKey(): String =
-    string("item_id") ?: string("call_id") ?: string("id") ?: "openai-response-tool-call"
+private fun applyAuthoritativeTerminalArguments(acc: OpenAiToolCallAccumulator, rawArgs: String?) {
+    val clean = rawArgs?.takeIf { it.isNotBlank() } ?: return
+    acc.arguments.clear()
+    acc.arguments.append(clean)
+    if (runCatching { parseObject(clean) }.isSuccess) {
+        acc.argsConflict = false
+    }
+}
+
+private class ResponsesToolCalls {
+    private val ordered = mutableListOf<OpenAiToolCallAccumulator>()
+    private val byItemId = linkedMapOf<String, OpenAiToolCallAccumulator>()
+    private val byCallId = linkedMapOf<String, OpenAiToolCallAccumulator>()
+
+    fun resolve(itemId: String?, callId: String?, name: String? = null): OpenAiToolCallAccumulator {
+        val cleanItem = itemId?.takeIf { it.isNotBlank() }
+        val cleanCall = callId?.takeIf { it.isNotBlank() }
+        val cleanName = name?.takeIf { it.isNotBlank() }
+        val byItem = cleanItem?.let(byItemId::get)
+        val byCall = cleanCall?.let(byCallId::get)
+        checkIdentityConflicts(byItem, byCall, cleanItem, cleanCall, cleanName)
+        val acc = when {
+            byItem != null && byCall != null && byItem !== byCall -> merge(byItem, byCall)
+            byItem != null -> byItem
+            byCall != null -> byCall
+            else -> {
+                val key = cleanItem ?: cleanCall ?: "openai-response-tool-call"
+                byItemId[key] ?: byCallId[key] ?: OpenAiToolCallAccumulator(id = cleanCall ?: key, itemId = cleanItem, explicitCallId = cleanCall).also { ordered += it }
+            }
+        }
+        bindFields(acc, cleanItem, cleanCall, cleanName)
+        return acc
+    }
+
+    private fun checkIdentityConflicts(
+        byItem: OpenAiToolCallAccumulator?,
+        byCall: OpenAiToolCallAccumulator?,
+        cleanItem: String?,
+        cleanCall: String?,
+        cleanName: String?,
+    ) {
+        if (byCall != null && cleanItem != null && byCall.itemId != null && byCall.itemId != cleanItem) {
+            throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting item_id for tool call '$cleanCall'."))
+        }
+        if (byItem != null && cleanCall != null && byItem.explicitCallId != null && byItem.explicitCallId != cleanCall) {
+            throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting call_id for item '$cleanItem'."))
+        }
+        if (cleanName != null) {
+            if (byItem?.name != null && byItem.name != cleanName) {
+                throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting tool name for item '$cleanItem'."))
+            }
+            if (byCall?.name != null && byCall.name != cleanName) {
+                throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting tool name for call '$cleanCall'."))
+            }
+        }
+    }
+
+    private fun bindFields(acc: OpenAiToolCallAccumulator, cleanItem: String?, cleanCall: String?, cleanName: String?) {
+        if (cleanCall != null) {
+            if (acc.explicitCallId != null && acc.explicitCallId != cleanCall) {
+                throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting call_id '${acc.explicitCallId}' vs '$cleanCall'."))
+            }
+            acc.explicitCallId = cleanCall; acc.id = cleanCall; byCallId[cleanCall] = acc
+        }
+        if (cleanItem != null) {
+            if (acc.itemId != null && acc.itemId != cleanItem) {
+                throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting item_id '${acc.itemId}' vs '$cleanItem'."))
+            }
+            acc.itemId = cleanItem; byItemId[cleanItem] = acc
+        }
+        if (cleanName != null) {
+            if (acc.name != null && acc.name != cleanName) {
+                throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting tool name '${acc.name}' vs '$cleanName'."))
+            }
+            acc.name = cleanName
+        }
+        if (cleanItem == null && cleanCall == null) byItemId["openai-response-tool-call"] = acc
+    }
+
+    private fun merge(a: OpenAiToolCallAccumulator, b: OpenAiToolCallAccumulator): OpenAiToolCallAccumulator {
+        if (a.name != null && b.name != null && a.name != b.name) {
+            throw providerMalformedResponse(OPENAI_PROVIDER_NAME, IllegalStateException("Conflicting names for tool call '${a.id}'."))
+        }
+        val primary = if (ordered.indexOf(a) <= ordered.indexOf(b)) a else b
+        val dup = if (primary === a) b else a
+        if (primary.name.isNullOrBlank() && !dup.name.isNullOrBlank()) primary.name = dup.name
+        mergeArgumentsAndCompletion(primary, dup)
+        primary.incompleteOrFailed = primary.incompleteOrFailed || dup.incompleteOrFailed
+        if (primary.itemId == null) primary.itemId = dup.itemId
+        if (primary.explicitCallId == null) primary.explicitCallId = dup.explicitCallId
+        ordered.removeAll { it === dup }
+        byItemId.entries.forEach { if (it.value === dup) it.setValue(primary) }
+        byCallId.entries.forEach { if (it.value === dup) it.setValue(primary) }
+        return primary
+    }
+
+    private fun mergeArgumentsAndCompletion(primary: OpenAiToolCallAccumulator, dup: OpenAiToolCallAccumulator) {
+        val pArgs = primary.arguments.toString()
+        val dArgs = dup.arguments.toString()
+        when {
+            pArgs.isEmpty() && !primary.completed && !primary.argumentsDone -> {
+                primary.arguments.append(dArgs)
+                primary.completed = dup.completed
+                primary.argumentsDone = dup.argumentsDone
+                primary.argsConflict = dup.argsConflict
+            }
+            dArgs.isEmpty() && !dup.completed && !dup.argumentsDone -> Unit
+            pArgs == dArgs -> {
+                primary.completed = primary.completed || dup.completed
+                primary.argumentsDone = primary.argumentsDone || dup.argumentsDone
+                primary.argsConflict = primary.argsConflict || dup.argsConflict
+            }
+            else -> {
+                primary.completed = false
+                primary.argumentsDone = false
+                primary.argsConflict = true
+            }
+        }
+    }
+
+    fun values(): List<OpenAiToolCallAccumulator> = ordered
+}
 
 private fun MutableList<ModelEvent>.appendOpenAiResponseItem(item: JsonObject): Boolean =
     when (item.string("type")) {

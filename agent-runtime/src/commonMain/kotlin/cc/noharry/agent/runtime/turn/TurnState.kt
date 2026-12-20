@@ -87,6 +87,7 @@ internal data class TurnState(
     val usage: Usage = Usage(),
     val deadlineEpochMillis: Long? = null,
     val interrupted: Boolean = false,
+    val contextOverflowRetried: Boolean = false,
     val finalStatus: TurnStatus? = null,
     val error: TurnError? = null,
 )
@@ -105,7 +106,11 @@ internal sealed interface TurnCommand {
         val modelId: String? = null,
     ) : TurnCommand
     data class ModelFailed(val code: String, val message: String, val recoverable: Boolean) : TurnCommand
-    data class ToolRequiresApproval(val approval: PendingApproval) : TurnCommand
+    data class ToolRequiresApproval(
+        val approval: PendingApproval,
+        val fromBatch: Boolean = false,
+        val remainingCalls: List<PendingToolCall> = emptyList(),
+    ) : TurnCommand
     data class ApprovalResolved(
         val approvalId: String,
         val approved: Boolean,
@@ -125,6 +130,18 @@ internal sealed interface TurnCommand {
         val synthesizedStart: PendingToolCall? = null,
         val proposeTurnCompletion: Boolean = false,
         val proposedCompletionText: String? = null,
+    ) : TurnCommand
+    data class ToolBatchCompleted(
+        val results: List<ToolCompleted>,
+        val remainingCalls: List<PendingToolCall> = emptyList(),
+    ) : TurnCommand
+    data class ToolBatchSettled(
+        val settledCount: Int,
+        val remainingCalls: List<PendingToolCall> = emptyList(),
+        val interrupted: Boolean = false,
+        val interruptReason: String? = null,
+        val budgetExpiredCode: String? = null,
+        val budgetExpiredMessage: String? = null,
     ) : TurnCommand
     data class QuestionAsked(
         val questionId: String,
@@ -153,12 +170,13 @@ internal sealed interface TurnCommand {
 
 /** Side effects interpreted by [TurnEngine] strictly AFTER [TurnDecision.eventsToCommit] are persisted. */
 internal sealed interface TurnEffect {
-    data class RunModelRound(val round: Int) : TurnEffect
+    data class RunModelRound(val round: Int, val forceAggressiveCompaction: Boolean = false) : TurnEffect
     data class DispatchTool(
         val call: PendingToolCall,
         val approvedSnapshot: FrozenApprovedInvocation? = null,
         val approvedBy: ApprovalSource? = null,
     ) : TurnEffect
+    data class DispatchToolBatch(val calls: List<PendingToolCall>) : TurnEffect
     data class AwaitApproval(val approval: PendingApproval) : TurnEffect
     data class AwaitAnswer(val questionId: String) : TurnEffect
     data class EvaluateCompletionHooks(val proposedResponse: String, val round: Int) : TurnEffect

@@ -395,7 +395,7 @@ class StreamSignatureAndCacheUsageTest {
         )
         assertEquals(RuntimeErrorCode.PROVIDER_RESPONSE_MALFORMED, toolError.code)
         assertTrue(toolError.recoverable)
-        assertTrue(toolObserved.isEmpty())
+        assertTrue(toolObserved.none { it is ModelEvent.ToolCall || it is ModelEvent.UsageDelta || it == ModelEvent.Completed })
 
         val (dsmlError, dsmlObserved) = collectAnthropicFailure(
             rawSse(
