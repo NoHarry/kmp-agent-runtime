@@ -8,7 +8,7 @@ plugins {
  * A second app on the app server, written against its public API alone: a notes assistant with a tool provider of its
  * own, rules, a gate that asks before clearing every note, a model service the build may carry, one screen (which also
  * connects another model and answers approvals), and a foreground service that takes a request with no screen at all.
- * It depends on agent-app-models, whose manifest declares the plugin that adds the common model services.
+ * It depends on `agent-kit`, whose manifest declares the plugin that adds the common model services.
  *
  * The model service: -PnotesModelBaseUrl=https://… -PnotesModel=… -PnotesModelKey=… (or the same keys in
  * ~/.gradle/gradle.properties). Empty by default: the person then connects one on the screen. A key built in is in the
@@ -64,12 +64,11 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":agent-app-server"))
-    implementation(project(":agent-app-protocol"))
     // guide:start models-dependency
-    // The model services (DeepSeek, OpenAI, Anthropic and more): loaded by default, named nowhere in the app's code.
-    implementation(project(":agent-models"))
+    // Includes the AppServer host, capability kit, and embedded multi-vendor model catalog (loaded by default).
+    implementation(project(":agent-kit"))
     // guide:end models-dependency
+    implementation(project(":agent-app-protocol"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$COROUTINES_VERSION")
 }
 

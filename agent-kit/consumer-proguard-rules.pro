@@ -1,4 +1,14 @@
-# The app server (cc.noharry:agent-app-server) finds the QuickJS engine by class name when Zipline is added by the host.
+# WireModelClientFactory implementation discovered via ServiceLoader on JVM/Android.
+-keep class cc.noharry.agent.model.DefaultWireModelClientFactory { <init>(); }
+
+# A library may declare a plugin in its manifest (PluginDiscovery), which the server instantiates by class name:
+# keep every canonical AppServerPlugin implementation name, Kotlin object INSTANCE, and no-arg constructor under R8.
+-keep class * implements cc.noharry.agent.appserver.plugin.AppServerPlugin {
+    public static ** INSTANCE;
+    public <init>();
+}
+
+# AppServer finds the QuickJS engine by class name when Zipline is added by the host.
 -keepnames class cc.noharry.agent.exec.js.ZiplineExecEngine
 # Zipline is compileOnly in agent-kit: hosts that do not opt into QuickJS never load ZiplineExecEngine.
 -dontwarn app.cash.zipline.**

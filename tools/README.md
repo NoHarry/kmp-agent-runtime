@@ -11,8 +11,8 @@ server's API listing and plugin packages. Only `app-server-api` is needed to bui
 | `harness_metrics.py` | Unified Harness telemetry extractor and A/B comparator for `log.db`: reports tokens, prompt-cache hit rate, weighted cost $\tau$, RFC 6901 JSON Pointer prefix divergence, latency percentiles, subagent usage, and paired bootstrap CI verdicts (`extract` / `compare`). |
 | `bench_analyze.py` | Reads the probe evidence a runtime writes with `runtimeEvidence(…)` across bench runs, and checks it against a Case Pack's gates. |
 | `a2a/` | Runners that exercise `agent-a2a` against real A2A servers (the official Python HelloWorld, a fault server); see [a2a/README.md](a2a/README.md). |
-| `agent-plugin/` | Makes plugin packages for the app server: a publisher's key pair, and a package built and signed from a directory, with two examples; Python 3 and `openssl`. `agent-app-server`'s tests check what it builds. See [agent-plugin/README.md](agent-plugin/README.md). |
-| `app-server-api/api_dump.py` | `agent-app-server`'s public API by level (`host`, `plugin`, `test`), checked against `agent-app-server/api/agent-app-server-levels.txt`; `apiCheck` runs it and `apiDump` writes the listing, so it is needed to build. `--counts` prints how many each level has. |
+| `agent-plugin/` | Makes plugin packages for the app server: a publisher's key pair, and a package built and signed from a directory, with two examples; Python 3 and `openssl`. `agent-kit`'s tests check what it builds. See [agent-plugin/README.md](agent-plugin/README.md). |
+| `app-server-api/api_dump.py` | The AppServer public API inside `agent-kit` by level (`host`, `plugin`, `test`), checked against `agent-kit/api/agent-app-server-levels.txt`; `apiCheck` runs it and `apiDump` writes the listing, so it is needed to build. `--counts` prints how many each level has. |
 
 `fixtures/` holds synthetic inputs for these tests. `fixtures/kotlin-e2e` is what the runtime's probes write for one
 scripted run: `agent-runtime`'s `ProbeE2eGoldenTest` checks the runtime still writes exactly that, and the Python tests

@@ -15,8 +15,6 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":agent-api"))
-    implementation(project(":agent-store"))
     implementation(project(":agent-runtime"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$COROUTINES_VERSION")
 

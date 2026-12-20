@@ -12,26 +12,20 @@
 
 ## 核心能力
 
-- **纯 KMP Ring-1 微内核（`:agent-api`、`:agent-runtime`）。** 协程原生 `AgentRuntime` / `AgentSession` / `TurnHandle` 契约，支持流式输出、思考过程、有界只读工具并行、Prompt 缓存、上下文超限自动压缩重试、生命周期 hook、预算控制与按 provider 并发限流。
-- **零 SQLite 持久化引擎（`:agent-store`）。** 纯 Kotlin 二进制 `.flog` 帧引擎（`FlogSessionStore`），自带 CRC32C 校验、CAS 大对象存储、按会话树加锁与崩溃尾部恢复；同时提供内存实现 `MemorySessionStore`。
-- **独立模型适配层（`:agent-models`）。** 支持 9 种模型协议（OpenAI Chat / Responses、Anthropic Messages、Google Generative AI / Vertex、Azure OpenAI、Codex Responses、纯 KMP AWS SigV4 Bedrock Converse Stream）及 40+ 内置厂商配置，严格按源隔离凭证。
-- **可组合 Ring-2 能力套件（`:agent-kit`）。** MCP `2026-07-28` 与 Legacy `2025`（Streamable HTTP、OAuth 2.1、Elicitation、Tasks）、VFS/SAF 工作区与 Myers unified diff、编码验证账本、子 agent 与共享公告板 Swarm、Markdown 记忆、分层压缩、ACP、A2A（`compileOnly` 官方 SDK）、Android Use 以及 QuickJS（`compileOnly` Zipline）。
-- **解耦应用服务层（`:agent-app-protocol`、`:agent-app-server`，实验性）。** JSON-RPC v3 服务端与客户端（`AppServer`、`AppClient`、`{Jvm,Android,Ios}AppServerHost`）、插件内核、多层权限交集、Plan Mode、子代理审批/提问父级代理与双通道流式推送。
+- **纯 KMP Ring-1 微内核与 `.flog` 持久化引擎（`:agent-runtime`）。** 协程原生 `AgentRuntime` / `AgentSession` / `TurnHandle` 契约与扩展 SPI，内置纯 Kotlin 二进制 `.flog` 帧引擎（`FlogSessionStore`，CRC32C 校验、CAS 大对象、按会话树加锁与崩溃尾部恢复）及 `MemorySessionStore`，零 SQLite、零 AndroidX、零自定义 cinterop。
+- **Ring-2 能力套件、模型适配层与 App Server（`:agent-kit`）。** 9 种模型协议与 40+ 内置厂商配置（严格按源隔离凭证）、MCP `2026-07-28` / Legacy `2025`（Streamable HTTP、OAuth 2.1、Elicitation、Tasks）、VFS/SAF 工作区与 Myers unified diff、编码验证账本、子 agent 与共享公告板 Swarm、Markdown 记忆、分层压缩、ACP、A2A（`compileOnly` 官方 SDK）、Android Use、QuickJS（`compileOnly` Zipline），以及实验性 `AppServer`、`AppServerPlugin` 插件内核与 `{Jvm,Android,Ios}AppServerHost`。
+- **独立轻量客户端协议（`:agent-app-protocol`，实验性）。** JSON-RPC v3 协议 DTO 与 `AppClient`，零 runtime/OkHttp 依赖，供桌面 TUI/GUI 与移动端瘦客户端单独引用。
 
-## 发布模块（8 个模块，36 个 Maven Central 坐标）
+## 发布模块（4 个模块，16 个 Maven Central 坐标）
 
 | 模块 | 职责 |
 |---|---|
-| `cc.noharry:agent-bom` | 统一对齐全部 7 个 KMP 库的版本 |
-| `cc.noharry:agent-api` | 稳定的协程原生 `AgentRuntime` / `AgentSession` / `TurnHandle` 契约与扩展 SPI |
-| `cc.noharry:agent-store` | `SessionStore` SPI、`MemorySessionStore` 与纯 Kotlin `.flog` `FlogSessionStore` |
-| `cc.noharry:agent-runtime` | 纯 `commonMain` Ring-1 运行时（`DefaultAgentRuntime`、`RuntimeConfig`） |
-| `cc.noharry:agent-models` | 独立 KMP 模型协议适配层与内置厂商目录 |
-| `cc.noharry:agent-kit` | Ring-2 能力（MCP、VFS、编码、子 agent / Swarm、压缩、ACP、A2A、Android Use） |
-| `cc.noharry:agent-app-protocol` | 实验性 JSON-RPC v3 协议与 `AppClient` |
-| `cc.noharry:agent-app-server` | 实验性 `AppServer`、`AppServerPlugin` 插件内核与多端宿主 |
+| `cc.noharry:agent-bom` | 统一对齐全部 3 个 KMP 库的版本 |
+| `cc.noharry:agent-runtime` | Ring-1 契约/SPI、`.flog` 存储引擎与纯 KMP `DefaultAgentRuntime` |
+| `cc.noharry:agent-kit` | 模型适配与目录、Ring-2 能力（MCP、VFS、编码、Swarm、ACP、A2A、Android Use）与实验性 `AppServer` 宿主 |
+| `cc.noharry:agent-app-protocol` | 独立实验性 JSON-RPC v3 协议与 `AppClient`（零 runtime/OkHttp 依赖） |
 
-每个 KMP 库均发布根坐标及 `-jvm`、`-android`、`-iosarm64`、`-iossimulatorarm64` 平台产物（35 KMP + 1 BOM = 36 坐标，Linux 与 macOS 均可原生编译发布）。
+每个 KMP 库均发布根坐标及 `-jvm`、`-android`、`-iosarm64`、`-iossimulatorarm64` 平台产物（15 KMP + 1 BOM = 16 坐标，Linux 与 macOS 均可原生编译发布）。
 
 ## 安装
 
@@ -40,9 +34,8 @@
 ```kotlin
 dependencies {
     implementation(platform("cc.noharry:agent-bom:1.0.0-SNAPSHOT"))
-    implementation("cc.noharry:agent-runtime") // JVM、Android (minSdk 26+)、iOS
-    implementation("cc.noharry:agent-models")  // OpenAI、Anthropic、Gemini、Bedrock 等
-    // implementation("cc.noharry:agent-kit")  // 可选：MCP、VFS、Swarm、ACP、Android Use
+    implementation("cc.noharry:agent-runtime") // JVM、Android (minSdk 26+)、iOS（契约 + .flog + 内核）
+    implementation("cc.noharry:agent-kit")     // 模型协议、MCP、VFS、Swarm、ACP、AppServer
 }
 ```
 
@@ -85,7 +78,7 @@ fun main() = runBlocking {
 }
 ```
 
-更多可运行示例见 `samples/`：`minimal`、`quickstart-jvm`、`quickstart-android`、`extensions`、`acp-jvm`、`bench-jvm` 以及 `agent-app-sample*` 宿主示例（详见 [agent-app-server/README.md](agent-app-server/README.md)）。
+更多可运行示例见 `samples/`：`minimal`、`quickstart-jvm`、`quickstart-android`、`extensions`、`acp-jvm`、`bench-jvm` 以及 `agent-app-sample*` 宿主示例（详见 [agent-kit/README.md](agent-kit/README.md)）。
 
 ## 从源码构建
 

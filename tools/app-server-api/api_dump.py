@@ -23,19 +23,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVER_SRC = ROOT / "agent-app-server" / "src"
+SERVER_SRC = ROOT / "agent-kit" / "src"
 DEFAULT_SOURCE_ROOTS = (
-    ("common", SERVER_SRC / "commonMain" / "kotlin"),
-    ("common", SERVER_SRC / "commonMain" / "java"),
-    ("jvmAndAndroid", SERVER_SRC / "jvmAndAndroidMain" / "kotlin"),
-    ("android", SERVER_SRC / "androidMain" / "kotlin"),
-    ("android", SERVER_SRC / "androidMain" / "java"),
-    ("android", SERVER_SRC / "main" / "java"),
-    ("android", SERVER_SRC / "main" / "kotlin"),
-    ("jvm", SERVER_SRC / "jvmMain" / "kotlin"),
-    ("ios", SERVER_SRC / "iosMain" / "kotlin"),
+    ("common", SERVER_SRC / "commonMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver"),
+    ("common", SERVER_SRC / "commonMain" / "kotlin" / "cc" / "noharry" / "agent" / "androiduse" / "appserver"),
+    ("jvmAndAndroid", SERVER_SRC / "jvmAndAndroidMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver"),
+    ("android", SERVER_SRC / "androidMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver"),
+    ("android", SERVER_SRC / "androidMain" / "kotlin" / "cc" / "noharry" / "agent" / "androiduse" / "appserver"),
+    ("jvm", SERVER_SRC / "jvmMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver"),
+    ("ios", SERVER_SRC / "iosMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver"),
 )
-DUMP = ROOT / "agent-app-server" / "api" / "agent-app-server-levels.txt"
+DUMP = ROOT / "agent-kit" / "api" / "agent-app-server-levels.txt"
 TEST_MARK_NAMES = frozenset({"InternalAppServerApi", "cc.noharry.agent.appserver.InternalAppServerApi"})
 PLUGIN_MARK_NAMES = frozenset({"AppServerPluginApi", "cc.noharry.agent.appserver.AppServerPluginApi"})
 EXPERIMENTAL_MARK_NAMES = frozenset({
@@ -52,11 +50,13 @@ CROSS_MODULE_EXPERIMENTAL_ENTRY_POINTS = (
     ("agent-app-protocol", ROOT / "agent-app-protocol" / "src" / "commonMain" / "kotlin", (
         "cc.noharry.agent.appserver.protocol.client.AppClient",
     )),
-    ("agent-app-server", ROOT / "agent-app-server" / "src" / "commonMain" / "kotlin", (
+    ("agent-kit", ROOT / "agent-kit" / "src" / "commonMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver", (
         "cc.noharry.agent.appserver.models.CoreModelsPlugin",
     )),
-    ("agent-app-server", ROOT / "agent-app-server" / "src" / "androidMain" / "kotlin", (
+    ("agent-kit", ROOT / "agent-kit" / "src" / "androidMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver", (
         "cc.noharry.agent.appserver.models.ModelsPlugin",
+    )),
+    ("agent-kit", ROOT / "agent-kit" / "src" / "androidMain" / "kotlin" / "cc" / "noharry" / "agent" / "androiduse" / "appserver", (
         "cc.noharry.agent.androiduse.appserver.AndroidUsePlugin",
     )),
 )

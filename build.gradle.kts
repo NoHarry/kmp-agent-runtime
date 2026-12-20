@@ -44,19 +44,18 @@ val ONLINE_LINT_CHECKS = setOf(
     "PlaySdkIndexVulnerability", "PlaySdkIndexGenericIssues", "PlaySdkIndexDeprecated",
 )
 
-/** Modules that do not see agent-api, where its opt-in markers are unknown. */
+/** Modules that do not see agent-runtime's SPI opt-in markers. */
 val MODULES_WITHOUT_AGENT_API = setOf("agent-app-protocol")
 
-/** All 7 KMP library modules validated by KGP 2.4.21 built-in ABI validation instead of legacy BCV 0.18.2. */
+/** All 3 KMP library modules validated by KGP 2.4.21 built-in ABI validation instead of legacy BCV 0.18.2. */
 val KMP_PUBLISHED_MODULES = setOf(
-    "agent-api", "agent-models", "agent-store", "agent-runtime",
-    "agent-kit", "agent-app-protocol", "agent-app-server",
+    "agent-runtime", "agent-kit", "agent-app-protocol",
 )
 
 /** Non-KMP published modules (BOM). */
 val NON_KMP_PUBLISHED_MODULES = setOf("agent-bom")
 
-/** All 8 published modules contributing 36 Maven Central coordinates (35 KMP + 1 BOM, across Linux and macOS). */
+/** All 4 published modules contributing 16 Maven Central coordinates (15 KMP + 1 BOM, across Linux and macOS). */
 val ALL_PUBLISHED_MODULES = KMP_PUBLISHED_MODULES + NON_KMP_PUBLISHED_MODULES
 
 /** All 5 publication artifact suffixes expected for every KMP module in a complete release. */
@@ -150,7 +149,7 @@ fun Project.configureKotlinCompilerOptions() {
     tasks.withType<KotlinCompilationTask<*>>().configureEach {
         compilerOptions.languageVersion.set(KotlinVersion.KOTLIN_2_4)
         compilerOptions.apiVersion.set(KotlinVersion.KOTLIN_2_4)
-        if (project.name in setOf("agent-runtime", "agent-models", "agent-store", "agent-kit", "agent-app-server")) {
+        if (project.name in setOf("agent-runtime", "agent-kit")) {
             compilerOptions.optIn.add("cc.noharry.agent.spi.InternalAgentRuntimeApi")
             compilerOptions.optIn.add("cc.noharry.agent.spi.ExperimentalAgentRuntimeApi")
         }
@@ -280,7 +279,7 @@ val checkSourceRules by tasks.registering(SourceRulesTask::class) {
         },
     )
     rootDirectory.set(layout.projectDirectory)
-    appServerApiLevelsFile.set(layout.projectDirectory.file("agent-app-server/api/agent-app-server-levels.txt"))
+    appServerApiLevelsFile.set(layout.projectDirectory.file("agent-kit/api/agent-app-server-levels.txt"))
 }
 
 tasks.named("check") { dependsOn(checkSourceRules) }
@@ -420,19 +419,19 @@ fun Project.configureKmpCiTasks() {
 }
 
 val ANDROID_USE_PLUGIN_DIRS = listOf(
-    "agent-app-server/src/androidMain/kotlin/cc/noharry/agent/androiduse/appserver",
-    "agent-app-server/src/androidHostTest/kotlin/cc/noharry/agent/androiduse/appserver",
+    "agent-kit/src/androidMain/kotlin/cc/noharry/agent/androiduse/appserver",
+    "agent-kit/src/androidHostTest/kotlin/cc/noharry/agent/androiduse/appserver",
     "agent-kit/src/androidHostTest/kotlin/cc/noharry/agent/androiduse",
 )
 val APP_SERVER_PLUGIN_PACKAGES = mapOf(
-    "cc.noharry.agent.appserver" to listOf("agent-app-protocol", "agent-app-server") +
+    "cc.noharry.agent.appserver" to listOf("agent-app-protocol", "agent-kit") +
         listOf("", "-notes", "-timer", "-habits").map { "samples/agent-app-sample$it" } + ANDROID_USE_PLUGIN_DIRS,
-    "cc.noharry.agent.appserver.models" to listOf("agent-app-server"),
+    "cc.noharry.agent.appserver.models" to listOf("agent-kit"),
     "cc.noharry.agent.appserver.deepseek" to emptyList(),
     "cc.noharry.agent.appserver.protocol.deepseek" to emptyList(),
     "cc.noharry.agent.appserver.a2ui" to emptyList(),
     "cc.noharry.agent.appserver.androiduse" to emptyList(),
-    "cc.noharry.agent.androiduse" to listOf("agent-kit", "agent-app-server"),
+    "cc.noharry.agent.androiduse" to listOf("agent-kit"),
     "cc.noharry.agent.androiduse.appserver" to ANDROID_USE_PLUGIN_DIRS,
     "cc.noharry.agent.appserver.pages" to emptyList(),
     "cc.noharry.agent.appserver.memory" to emptyList(),
@@ -443,12 +442,10 @@ val APP_SERVER_PLUGIN_PACKAGES = mapOf(
     "cc.noharry.bothy" to emptyList(),
 )
 
-val APP_SERVER_CORE_FORBIDDEN = emptyList<String>()
-val RUNTIME_FORBIDDEN = listOf(
-    ":agent-models", ":agent-kit", ":agent-app-protocol", ":agent-app-server",
-)
+val APP_SERVER_CORE_FORBIDDEN = listOf(":agent-runtime", ":agent-kit")
+val RUNTIME_FORBIDDEN = listOf(":agent-kit", ":agent-app-protocol")
 val ALL_LIBRARY_MODULE_PATHS = ALL_PUBLISHED_MODULES.map { ":$it" }.toSet()
-val APP_SERVER_MODULES = listOf(":agent-app-server", ":agent-app-protocol")
+val APP_SERVER_MODULES = listOf(":agent-kit", ":agent-app-protocol")
 val MODEL_SERVICE_NAMES = listOf(
     "deepseek", "moonshot", "kimi", "qwen", "dashscope", "aliyun", "zhipu", "bigmodel", "doubao", "volcengine", "volces",
     "byteplus", "minimax", "siliconflow", "openrouter", "gemini", "googleapis", "mistral", "claude",
@@ -470,7 +467,11 @@ val checkAppServerLayering by tasks.registering(PackageRulesTask::class) {
 val checkCoreServiceNames by tasks.registering(ServiceNamesTask::class) {
     sources.from(
         fileTree(rootDir) {
-            include("agent-app-protocol/src/*Main/**", "agent-app-server/src/*Main/**")
+            include(
+                "agent-app-protocol/src/*Main/**",
+                "agent-kit/src/*Main/kotlin/cc/noharry/agent/appserver/**",
+                "agent-kit/src/*Main/kotlin/cc/noharry/agent/androiduse/appserver/**",
+            )
             exclude("**/build/**", "**/cc/noharry/agent/appserver/models/**")
         },
     )
@@ -515,15 +516,13 @@ fun Project.wireForbiddenDependencies(
     }
 }
 
-listOf(":agent-app-protocol", ":agent-app-server").forEach { path ->
-    project(path).afterEvaluate {
-        val carried = tasks.register<ForbiddenDependenciesTask>("checkCoreDependencies") {
-            modulePath.set(path)
-            forbidden.set(APP_SERVER_CORE_FORBIDDEN)
-        }
-        wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
-        checkAppServerLayering.configure { dependsOn(carried) }
+project(":agent-app-protocol").afterEvaluate {
+    val carried = tasks.register<ForbiddenDependenciesTask>("checkProtocolDependencies") {
+        modulePath.set(":agent-app-protocol")
+        forbidden.set(APP_SERVER_CORE_FORBIDDEN)
     }
+    wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
+    checkAppServerLayering.configure { dependsOn(carried) }
 }
 
 project(":agent-runtime").afterEvaluate {
@@ -532,18 +531,9 @@ project(":agent-runtime").afterEvaluate {
         forbidden.set(RUNTIME_FORBIDDEN)
     }
     wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
-    checkAppServerLayering.configure { dependsOn(carried) }
-}
-
-project(":agent-store").afterEvaluate {
-    val carried = tasks.register<ForbiddenDependenciesTask>("checkStoreDependencies") {
-        modulePath.set(":agent-store")
-        forbidden.set(ALL_LIBRARY_MODULE_PATHS - setOf(":agent-store", ":agent-api"))
-    }
-    wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
-    val external = tasks.register("checkStoreExternalHygiene") {
+    val external = tasks.register("checkRuntimeExternalHygiene") {
         group = "verification"
-        description = "Verifies :agent-store carries zero SQLite, AndroidX, or custom cinterop dependencies."
+        description = "Verifies :agent-runtime carries zero SQLite, AndroidX, or custom cinterop dependencies."
         val cinteropCount = project.extensions.getByType<KotlinMultiplatformExtension>().targets
             .filterIsInstance<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>()
             .sumOf { target -> target.compilations.sumOf { it.cinterops.size } }
@@ -557,33 +547,24 @@ project(":agent-store").afterEvaluate {
         inputs.property("prodCoords", prodCoords)
         doLast {
             if (cinteropCount > 0) {
-                throw GradleException(":agent-store must declare zero custom cinterops, found $cinteropCount.")
+                throw GradleException(":agent-runtime must declare zero custom cinterops, found $cinteropCount.")
             }
             val bad = prodCoords.get().filter { coord ->
                 val lower = coord.lowercase(java.util.Locale.ROOT)
                 "sqlite" in lower || lower.startsWith("androidx.")
             }
             if (bad.isNotEmpty()) {
-                throw GradleException(":agent-store must not carry SQLite or AndroidX dependencies: ${bad.joinToString(", ")}")
+                throw GradleException(":agent-runtime must not carry SQLite or AndroidX dependencies: ${bad.joinToString(", ")}")
             }
         }
     }
     checkAppServerLayering.configure { dependsOn(carried, external) }
 }
 
-project(":agent-models").afterEvaluate {
-    val carried = tasks.register<ForbiddenDependenciesTask>("checkModelsDependencies") {
-        modulePath.set(":agent-models")
-        forbidden.set(ALL_LIBRARY_MODULE_PATHS - setOf(":agent-models", ":agent-api"))
-    }
-    wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
-    checkAppServerLayering.configure { dependsOn(carried) }
-}
-
 project(":agent-kit").afterEvaluate {
     val carried = tasks.register<ForbiddenDependenciesTask>("checkKitDependencies") {
         modulePath.set(":agent-kit")
-        forbidden.set(ALL_LIBRARY_MODULE_PATHS - setOf(":agent-kit", ":agent-api", ":agent-store"))
+        forbidden.set(emptyList())
     }
     wireForbiddenDependencies(carried, { prodDependencyConfigurations(includeRuntime = true) }, ::projectsReachedFrom)
     val noQuickJsLeak = tasks.register("checkKitNoQuickJsLeak") {
@@ -686,7 +667,7 @@ fun collectKmpWiringProblems(): List<String> {
 
 val verifyCentralPublishCompleteness = tasks.register<VerifyCentralPublishCompletenessTask>("verifyCentralPublishCompleteness") {
     group = "verification"
-    description = "Rejects partial Maven Central publication invocations unless all 8 published modules (36 coordinates) and enabled gate/preparation tasks are scheduled together."
+    description = "Rejects partial Maven Central publication invocations unless all 4 published modules (16 coordinates) and enabled gate/preparation tasks are scheduled together."
     macOsHost.set(IS_MAC_OS)
     hostOsName.set(HOST_OS_NAME)
     expectedModuleGavs.set(expectedPublicationGavs(strictAllTargets = true))
@@ -695,7 +676,7 @@ val verifyCentralPublishCompleteness = tasks.register<VerifyCentralPublishComple
 
 val verifyKmpBuildGates = tasks.register<VerifyPublicationGatesTask>("verifyKmpBuildGates") {
     group = "verification"
-    description = "Asserts unique published coordinates (35 KMP / 36 total on all hosts), retired :agent-runtime-android absence, and KMP ABI/iOS task wiring."
+    description = "Asserts unique published coordinates (15 KMP / 16 total on all hosts), retired :agent-runtime-android absence, and KMP ABI/iOS task wiring."
     val expected = expectedPublicationGavs(strictAllTargets = false)
     requireMacOs.set(false)
     macOsHost.set(IS_MAC_OS)
@@ -709,7 +690,7 @@ val verifyKmpBuildGates = tasks.register<VerifyPublicationGatesTask>("verifyKmpB
 
 val verifyKmpReleaseGates = tasks.register<VerifyPublicationGatesTask>("verifyKmpReleaseGates") {
     group = "verification"
-    description = "Strict Maven Central release gate: requires macOS host, all 35 KMP GAVs and 36 total coordinates, retired :agent-runtime-android absence, and KMP ABI/iOS task wiring."
+    description = "Strict Maven Central release gate: requires macOS host, all 15 KMP GAVs and 16 total coordinates, retired :agent-runtime-android absence, and KMP ABI/iOS task wiring."
     val expected = expectedPublicationGavs(strictAllTargets = true)
     requireMacOs.set(true)
     macOsHost.set(IS_MAC_OS)
@@ -844,7 +825,7 @@ if (providers.gradleProperty("samplesFromMavenLocal").orNull.let { it != null &&
     project(":samples").subprojects.filter { it.name.startsWith("agent-app-sample") }.forEach { sample ->
         sample.configurations.configureEach {
             resolutionStrategy.dependencySubstitution {
-                listOf("agent-api", "agent-models", "agent-store", "agent-runtime", "agent-kit", "agent-app-protocol", "agent-app-server").forEach {
+                listOf("agent-runtime", "agent-kit", "agent-app-protocol").forEach {
                     substitute(project(":$it")).using(module("$group:$it:$sdkVersion"))
                 }
             }

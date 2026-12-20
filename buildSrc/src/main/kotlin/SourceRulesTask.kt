@@ -229,7 +229,9 @@ abstract class SourceRulesTask : DefaultTask() {
             cleanText: String,
             testSymbols: TestLevelApiSymbols = TestLevelApiSymbols.EMPTY,
         ): List<String> {
-            if (!isMainSource(path) || path.startsWith("agent-app-server/")) return emptyList()
+            if (!isMainSource(path) || path.startsWith("agent-app-server/") ||
+                "/cc/noharry/agent/appserver/" in path || "/cc/noharry/agent/androiduse/appserver/" in path
+            ) return emptyList()
             val problems = mutableListOf<Pair<Int, String>>()
             INTERNAL_APP_SERVER_API.findAll(cleanText).forEach { match ->
                 problems += lineNumberAt(cleanText, match.range.first) to

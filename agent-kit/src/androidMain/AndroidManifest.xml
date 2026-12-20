@@ -1,9 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- AccessibilityService and <queries> stay explicit opt-in in host app manifests so bare hosts using :agent-kit
-         or :agent-app-server never inherit screen-control components or package queries unasked. -->
+         never inherit screen-control components or package queries unasked. -->
     <application>
+        <meta-data
+            android:name="cc.noharry.agent.appserver.models.ModelsPlugin"
+            android:value="cc.noharry.agent.appserver.plugin" />
         <meta-data
             android:name="cc.noharry.agent.androiduse.appserver.AndroidUsePlugin"
             android:value="cc.noharry.agent.appserver.plugin" />
+        <!-- Off until the server turns it on while a running plugin asks to start after a reboot (plans, a host's own). -->
+        <receiver
+            android:name="cc.noharry.agent.appserver.BootReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

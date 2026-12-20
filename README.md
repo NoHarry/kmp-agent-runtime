@@ -15,38 +15,31 @@ policies, context compaction, and multi-provider streaming model adapters.
 
 ## What you get
 
-- **Pure-KMP Ring-1 microkernel (`:agent-api`, `:agent-runtime`).** Coroutine-native `AgentRuntime` / `AgentSession` /
-  `TurnHandle` contracts with streaming, thinking, bounded parallel read-only tool execution, prompt caching, automatic
-  context-overflow compaction retry, hooks, budgets, and per-provider concurrency limits.
-- **Zero-SQLite durable sessions (`:agent-store`).** Pure-Kotlin `.flog` binary frame engine (`FlogSessionStore`) with
-  CRC32C frame integrity, CAS blob staging, per-tree locking, and crash-safe tail recovery — plus `MemorySessionStore`
-  for ephemeral runs and tests.
-- **Standalone model adapters (`:agent-models`).** 9 wire protocols (OpenAI Chat & Responses, Anthropic Messages,
-  Google Generative AI & Vertex, Azure OpenAI, Codex Responses, Bedrock Converse Stream with pure-KMP SigV4) and 40+
-  built-in vendor definitions with strict origin-scoped credential isolation.
-- **Composable Ring-2 capabilities (`:agent-kit`).** MCP `2026-07-28` & Legacy `2025` (Streamable HTTP, OAuth 2.1,
+- **Pure-KMP Ring-1 microkernel & `.flog` storage (`:agent-runtime`).** Coroutine-native `AgentRuntime` /
+  `AgentSession` / `TurnHandle` contracts, pure-Kotlin `.flog` binary frame engine (`FlogSessionStore` with CRC32C
+  integrity, CAS blob staging, per-tree locking, and crash-safe tail recovery, plus `MemorySessionStore`), streaming,
+  thinking, bounded parallel read-only tool execution, prompt caching, automatic context-overflow compaction retry,
+  hooks, budgets, and per-provider concurrency limits — zero SQLite, zero AndroidX, zero custom cinterops.
+- **Ring-2 capability kit, model adapters & App Server (`:agent-kit`).** 9 wire protocols (OpenAI Chat & Responses,
+  Anthropic Messages, Google Generative AI & Vertex, Azure OpenAI, Codex Responses, Bedrock Converse Stream with
+  pure-KMP SigV4) + 40+ built-in vendor definitions, MCP `2026-07-28` & Legacy `2025` (Streamable HTTP, OAuth 2.1,
   Elicitation, Tasks), VFS/SAF workspace & Myers unified diff, coding harness verification, subagents and shared-board
-  Swarm coordination, Markdown memory, tiered compaction, ACP, A2A (`compileOnly` official SDK), Android Use, and
-  QuickJS (`compileOnly` Zipline).
-- **Decoupled App Server (`:agent-app-protocol`, `:agent-app-server`, experimental).** JSON-RPC v3 server/client
-  (`AppServer`, `AppClient`, `{Jvm,Android,Ios}AppServerHost`), plugin kernel, multi-layer permission intersection,
-  Plan Mode, parent-proxied approvals/questions, and dual-channel streaming.
+  Swarm coordination, Markdown memory, tiered compaction, ACP, A2A (`compileOnly` official SDK), Android Use, QuickJS
+  (`compileOnly` Zipline), plus experimental `AppServer`, `AppServerPlugin` kernel, and `{Jvm,Android,Ios}AppServerHost`.
+- **Standalone thin-client protocol (`:agent-app-protocol`, experimental).** JSON-RPC v3 protocol DTOs and `AppClient`
+  with zero runtime or OkHttp dependency for thin UI/TUI/remote clients.
 
-## Modules (8 published coordinates, 36 Maven Central artifacts)
+## Modules (4 published modules, 16 Maven Central artifacts)
 
 | Module | Role |
 |---|---|
-| `cc.noharry:agent-bom` | Version alignment BOM for all 7 KMP libraries |
-| `cc.noharry:agent-api` | Stable coroutine-native `AgentRuntime` / `AgentSession` / `TurnHandle` contracts & SPIs |
-| `cc.noharry:agent-store` | `SessionStore` SPI, `MemorySessionStore`, and pure-Kotlin `.flog` `FlogSessionStore` |
-| `cc.noharry:agent-runtime` | Pure-`commonMain` Ring-1 runtime (`DefaultAgentRuntime`, `RuntimeConfig`) |
-| `cc.noharry:agent-models` | Standalone KMP wire adapters & embedded vendor catalog |
-| `cc.noharry:agent-kit` | Ring-2 capabilities (MCP, VFS, coding, subagents/swarm, compaction, ACP, A2A, Android Use) |
-| `cc.noharry:agent-app-protocol` | Experimental JSON-RPC v3 protocol & `AppClient` |
-| `cc.noharry:agent-app-server` | Experimental `AppServer`, `AppServerPlugin` kernel & platform hosts |
+| `cc.noharry:agent-bom` | Version alignment BOM for all 3 KMP libraries |
+| `cc.noharry:agent-runtime` | Ring-1 contracts/SPIs, `.flog` `SessionStore` engine, and pure-KMP `DefaultAgentRuntime` |
+| `cc.noharry:agent-kit` | Model adapters/catalog, Ring-2 capabilities (MCP, VFS, coding, swarm, ACP, A2A, Android Use), and experimental `AppServer` hosts |
+| `cc.noharry:agent-app-protocol` | Standalone experimental JSON-RPC v3 protocol & `AppClient` (zero runtime/OkHttp dependency) |
 
 Each KMP library publishes root metadata plus `-jvm`, `-android`, `-iosarm64`, and `-iossimulatorarm64` artifacts
-(35 KMP + 1 BOM = 36 coordinates, all built natively on Linux and macOS).
+(15 KMP + 1 BOM = 16 coordinates, all built natively on Linux and macOS).
 
 ## Install
 
@@ -57,9 +50,8 @@ Each KMP library publishes root metadata plus `-jvm`, `-android`, `-iosarm64`, a
 ```kotlin
 dependencies {
     implementation(platform("cc.noharry:agent-bom:1.0.0-SNAPSHOT"))
-    implementation("cc.noharry:agent-runtime") // JVM, Android (minSdk 26+), iOS
-    implementation("cc.noharry:agent-models")  // OpenAI, Anthropic, Gemini, Bedrock, ...
-    // implementation("cc.noharry:agent-kit")  // optional: MCP, VFS, Swarm, ACP, Android Use
+    implementation("cc.noharry:agent-runtime") // JVM, Android (minSdk 26+), iOS (contracts + .flog + runtime)
+    implementation("cc.noharry:agent-kit")     // model adapters, MCP, VFS, Swarm, ACP, AppServer
 }
 ```
 
@@ -103,7 +95,7 @@ fun main() = runBlocking {
 ```
 
 See runnable samples in `samples/`: `minimal`, `quickstart-jvm`, `quickstart-android`, `extensions`, `acp-jvm`,
-`bench-jvm`, and the `agent-app-sample*` host apps (documented in [agent-app-server/README.md](agent-app-server/README.md)).
+`bench-jvm`, and the `agent-app-sample*` host apps (documented in [agent-kit/README.md](agent-kit/README.md)).
 
 ## Building from source
 

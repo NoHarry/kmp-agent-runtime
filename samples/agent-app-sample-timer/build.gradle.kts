@@ -36,7 +36,7 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":agent-app-server"))
+    implementation(project(":agent-kit"))
     implementation(project(":agent-app-protocol"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$COROUTINES_VERSION")
     testImplementation("junit:junit:4.13.2")

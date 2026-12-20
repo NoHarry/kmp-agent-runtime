@@ -25,9 +25,7 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":agent-api"))
-    implementation(project(":agent-store"))
     implementation(project(":agent-runtime"))
-    implementation(project(":agent-models"))
+    implementation(project(":agent-kit"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$COROUTINES_VERSION")
 }

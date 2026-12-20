@@ -1,29 +1,29 @@
 # Changelog
 
-All notable changes are listed here. Starting with `1.0.0`, the core conversation API (`:agent-api`, `:agent-store`,
-`:agent-runtime`) is stable; advanced Ring-2 extensions carry `@ExperimentalAgentRuntimeApi` and the decoupled app
-server (`:agent-app-protocol`, `:agent-app-server`) carries `@ExperimentalAppServerApi`.
+All notable changes are listed here. Starting with `1.0.0`, the core conversation API and `.flog` runtime
+(`:agent-runtime`) are stable; Ring-2 extensions and model adapters (`:agent-kit`) carry `@ExperimentalAgentRuntimeApi`,
+and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protocol`) carry `@ExperimentalAppServerApi`.
 
 ## Unreleased (1.0.0-SNAPSHOT)
 
 > **Upgrading from 0.6.1:** `1.0.0` is a clean-slate Kotlin Multiplatform architecture reset. It replaces SQLite
 > `log.db` with the pure-Kotlin `.flog` engine (prior 0.6 SQLite logs are not migrated automatically), raises the
-> toolchain baseline to **Kotlin 2.4 / JDK 17 / Android `minSdk = 26`**, consolidates the repository into **8
-> published modules (36 Maven Central coordinates)**, and replaces the legacy `AgentThread` / `AgentRuntimeBuilder` API
-> with coroutine-native `AgentRuntime` / `AgentSession` / `TurnHandle`.
+> toolchain baseline to **Kotlin 2.4 / JDK 17 / Android `minSdk = 26`**, consolidates the repository into **4
+> published modules (3 KMP libraries + 1 BOM = 16 Maven Central coordinates)**, and replaces the legacy `AgentThread` /
+> `AgentRuntimeBuilder` API with coroutine-native `AgentRuntime` / `AgentSession` / `TurnHandle`.
 
-- **Breaking. Repository & Toolchain Baseline (`kmp-agent-runtime`, 8 Modules / 36 Coordinates).**
+- **Breaking. Repository & Toolchain Baseline (`kmp-agent-runtime`, 4 Modules / 16 Coordinates).**
   - Renamed the repository to `NoHarry/kmp-agent-runtime` (Maven Central coordinates remain unchanged under
     `cc.noharry:agent-*`).
   - Upgraded to Kotlin `2.4.21`, JDK 17, and Android `minSdk = 26` (dropped `coreLibraryDesugaring`).
-  - Converted all 7 library modules (`agent-api`, `agent-models`, `agent-store`, `agent-runtime`, `agent-kit`,
-    `agent-app-protocol`, `agent-app-server`) to Kotlin Multiplatform (`jvm`, `android`, `iosArm64`,
-    `iosSimulatorArm64`) with **zero custom cinterops** — all 36 Maven Central coordinates (35 KMP + `agent-bom`)
-    compile and publish natively on both Linux and macOS.
-  - Absorbed retired modules into the canonical 8-module layout: `agent-runtime-android` -> `:agent-runtime`;
-    `agent-store-file` -> `:agent-store`; `agent-app-models` -> `:agent-models`; `agent-acp`, `agent-a2a`,
-    `agent-android-use`, `agent-exec-js` -> `:agent-kit` (with A2A Java SDK and Zipline QuickJS kept `compileOnly`).
-- **Breaking. Stable Coroutine-Native Core API (`:agent-api`, `:agent-runtime`).**
+  - Converted all 3 library modules (`agent-runtime`, `agent-kit`, `agent-app-protocol`) to Kotlin Multiplatform
+    (`jvm`, `android`, `iosArm64`, `iosSimulatorArm64`) with **zero custom cinterops** — all 16 Maven Central
+    coordinates (15 KMP + `agent-bom`) compile and publish natively on both Linux and macOS.
+  - Absorbed retired modules into the canonical 4-module layout: `agent-api`, `agent-store`, `agent-store-file`,
+    `agent-runtime-android` -> `:agent-runtime`; `agent-models`, `agent-app-models`, `agent-app-server`, `agent-acp`,
+    `agent-a2a`, `agent-android-use`, `agent-exec-js` -> `:agent-kit` (with A2A Java SDK and Zipline QuickJS kept
+    `compileOnly`).
+- **Breaking. Stable Coroutine-Native Core API & `.flog` Storage Engine (`:agent-runtime`).**
   - Replaced legacy `AgentThread` / `ThreadEvent` / `ThreadItem` / `ThreadOptions` / `AgentRuntimeBuilder` with stable
     coroutine-native `AgentRuntime`, `AgentSession`, `TurnHandle`, `SessionItem`, `TurnEvent`, `SessionEvent`,
     `DefaultAgentRuntime`, and `RuntimeConfig` (no `@ExperimentalAgentRuntimeApi` opt-in required on the core
@@ -39,25 +39,24 @@ server (`:agent-app-protocol`, `:agent-app-server`) carries `@ExperimentalAppSer
     and `TurnLifecycleHook.onTurnAdmitted(sessionId, handle)`.
   - Preserved frozen approval digests (`APPROVAL_DRIFT_REJECTED`), `EffectiveToolExecutionPolicy`,
     `OperationResolution` reconciliation receipts, `InputOrigin`, and rolling-window split-secret redaction.
-- **Breaking. Pure-Kotlin `.flog` Storage Engine (`:agent-store`).**
+- **Pure-Kotlin `.flog` Storage Engine (inside `:agent-runtime`).**
   - Replaced SQLite `log.db`, `org.xerial:sqlite-jdbc`, and iOS `sqlite3` cinterop with `SessionStore`,
     `MemorySessionStore`, and `FlogSessionStore` (binary `.flog` frame log with CRC32C checksums, CAS blob staging,
     per-tree locking, thin OS durability adapters, and crash-safe tail recovery).
-- **Standalone Multiplatform Model Adapters (`:agent-models`).**
-  - Added standalone KMP wire clients for `openai-completions`, `openai-responses`, `anthropic-messages`,
+- **Multiplatform Model Adapters & Capabilities (`:agent-kit`).**
+  - Added KMP wire clients for `openai-completions`, `openai-responses`, `anthropic-messages`,
     `google-generative-ai`, `google-vertex`, `azure-openai-responses`, `openai-codex-responses`, and
     `bedrock-converse-stream` (pure-KMP AWS SigV4 + EventStream), plus an embedded 40+ provider catalog with
     origin-scoped credential isolation and automatic redirect rejection.
   - Coalesced consecutive parallel tool calls/results on OpenAI Chat (`tool_calls`) and Anthropic Messages
     (`tool_use` / `tool_result`), classified HTTP 400/413/422 context-window-exceeded payloads into
     `PROVIDER_CONTEXT_WINDOW_EXCEEDED`, and guarded against truncated tool JSON in incomplete streams.
-- **Composable Ring-2 Capabilities (`:agent-kit`).**
   - Consolidated MCP `2026-07-28` / Legacy `2025` (Streamable HTTP, OAuth 2.1, Elicitation, Tasks), VFS/SAF with
     pure-KMP Myers multi-hunk unified diff (`UnifiedDiffEngine`), coding harness verification (`CodingVerificationHook`,
     `ExecutionEvidenceLedger`), subagents and shared-board Swarm (`SwarmCoordinator`, `SwarmToolProvider`,
     `BoardService`), Markdown memory, tiered compaction, `TrajectoryProjector` + `MetricsExportV1`, canonical ACP, A2A,
     Android Use 2.0, and QuickJS execution.
-- **Breaking. Canonical App Server & Protocol v3 (`:agent-app-protocol`, `:agent-app-server`, experimental).**
+- **Breaking. Canonical App Server & Protocol v3 (`:agent-app-protocol`, `:agent-kit`, experimental).**
   - Cut `:agent-app-protocol` over to `PROTOCOL_VERSION = 3` (`session/*` methods, zero `thread/*` aliases) and
     `AppClient`; unified JVM, Android, and iOS onto pure-KMP `AppServer`, `AppServerPlugin`, and
     `{Jvm,Android,Ios}AppServerHost`.
