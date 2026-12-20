@@ -21,12 +21,14 @@ import cc.noharry.agent.appserver.protocol.ConnectionCeilingDto
 import cc.noharry.agent.appserver.protocol.InitializeParams
 import cc.noharry.agent.appserver.protocol.ItemDeltaNotification
 import cc.noharry.agent.appserver.protocol.ItemNotification
+import cc.noharry.agent.appserver.protocol.jsonrpc.ProtocolJson
 import cc.noharry.agent.appserver.protocol.QuestionAnswerParams
 import cc.noharry.agent.appserver.protocol.ServerNotifications
 import cc.noharry.agent.appserver.protocol.SessionCreateParams
 import cc.noharry.agent.appserver.protocol.SessionReadParams
 import cc.noharry.agent.appserver.protocol.SwarmBoardParams
 import cc.noharry.agent.appserver.protocol.SwarmMemberStateDto
+import cc.noharry.agent.appserver.protocol.TurnCompletedNotification
 import cc.noharry.agent.appserver.protocol.TurnStartParams
 import cc.noharry.agent.appserver.protocol.UsageUpdatedNotification
 import cc.noharry.agent.appserver.protocol.client.AppClient
@@ -374,12 +376,10 @@ class SubagentProxiedApprovalAndStreamingTest {
             c.subscribe(sid)
             val started = CopyOnWriteArrayList<ItemNotification>()
             val completed = CopyOnWriteArrayList<ItemNotification>()
-            val j1 = scope.launch(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.ITEM_STARTED).collect { if (it.sessionId == sid && it.item.kind == "tool_call") started += it } }
-            val j2 = scope.launch(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.ITEM_COMPLETED).collect { if (it.sessionId == sid && it.item.kind == "tool_call") completed += it } }
-            val done = scope.async(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.TURN_COMPLETED).first { it.sessionId == sid } }
+            val (collector, done) = startToolItemCollector(scope, c, sid, started, completed)
             c.startTurn(TurnStartParams(sid, "child-write"))
             withTimeout(5_000L) { done.await() }
-            j1.cancel(); j2.cancel()
+            collector.cancel()
             assertEquals(0, writes.get())
             val snap = c.readSession(SessionReadParams(sid)).items.filter { it.kind == "tool_call" }
             assertEquals(1, snap.size)
@@ -412,16 +412,14 @@ class SubagentProxiedApprovalAndStreamingTest {
             val sid = c.createSession(SessionCreateParams()).sessionId
             c.subscribe(sid)
             val started = CopyOnWriteArrayList<ItemNotification>(); val completed = CopyOnWriteArrayList<ItemNotification>()
-            val j1 = scope.launch(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.ITEM_STARTED).collect { if (it.sessionId == sid && it.item.kind == "tool_call") started += it } }
-            val j2 = scope.launch(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.ITEM_COMPLETED).collect { if (it.sessionId == sid && it.item.kind == "tool_call") completed += it } }
-            val done = scope.async(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.TURN_COMPLETED).first { it.sessionId == sid } }
+            val (collector, done) = startToolItemCollector(scope, c, sid, started, completed)
             val obs = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 server.runtime.observeStream(TreeId(sid), StreamId.forSession(SessionId(sid))).first { it.type == "v2.tool.result" }
                 server.runtime.contributeExtension(SessionId(sid), ExtensionContribution("ext-app-1", sid, listOf(ExtensionEventRecord("audit", "noted", "{}"))))
             }
             c.startTurn(TurnStartParams(sid, "go"))
             withTimeout(5_000L) { done.await(); obs.join() }
-            j1.cancel(); j2.cancel()
+            collector.cancel()
             assertEquals(1, started.size); assertEquals(1, completed.size)
             val snap = c.readSession(SessionReadParams(sid)).items.filter { it.kind == "tool_call" }
             assertEquals(snap.map { it.itemId }, started.map { it.item.itemId })
@@ -438,5 +436,29 @@ class SubagentProxiedApprovalAndStreamingTest {
             assertTrue("subscribe(afterSeq=headSeq) must not re-deliver completed tool", lateItems.isEmpty())
             c2.close(); c.close()
         } finally { scope.cancel(); server.shutdown() }
+    }
+
+    private fun startToolItemCollector(
+        scope: CoroutineScope,
+        client: AppClient,
+        sid: String,
+        started: MutableList<ItemNotification>,
+        completed: MutableList<ItemNotification>,
+    ): Pair<kotlinx.coroutines.Job, CompletableDeferred<Unit>> {
+        val done = CompletableDeferred<Unit>()
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.notifications.collect { note ->
+                val params = note.params ?: return@collect
+                when (note.method) {
+                    ServerNotifications.ITEM_STARTED.name -> ProtocolJson.decodeFromJsonElement(ItemNotification.serializer(), params)
+                        .takeIf { it.sessionId == sid && it.item.kind == "tool_call" }?.let(started::add)
+                    ServerNotifications.ITEM_COMPLETED.name -> ProtocolJson.decodeFromJsonElement(ItemNotification.serializer(), params)
+                        .takeIf { it.sessionId == sid && it.item.kind == "tool_call" }?.let(completed::add)
+                    ServerNotifications.TURN_COMPLETED.name -> ProtocolJson.decodeFromJsonElement(TurnCompletedNotification.serializer(), params)
+                        .takeIf { it.sessionId == sid }?.let { done.complete(Unit) }
+                }
+            }
+        }
+        return job to done
     }
 }
