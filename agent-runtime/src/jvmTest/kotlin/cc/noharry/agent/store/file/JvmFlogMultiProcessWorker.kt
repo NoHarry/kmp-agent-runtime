@@ -130,12 +130,12 @@ object JvmFlogMultiProcessWorker {
     private suspend fun runHotTreeRace(store: FlogSessionStore, workerId: String, treeId: TreeId, commits: Int): String {
         val stream = StreamId(treeId.value)
         var busyCount = 0
-        var epochs = mutableListOf<Long>()
+        val epochs = mutableListOf<Long>()
         var committed = 0
-        repeat(200) {
-            if (committed >= commits) return@repeat
+        val deadlineNanos = System.nanoTime() + 30_000_000_000L
+        while (committed < commits && System.nanoTime() < deadlineNanos) {
             when (val acq = store.acquire(treeId, workerId)) {
-                is AcquireResult.Busy -> { busyCount++; delay(5) }
+                is AcquireResult.Busy -> { busyCount++; delay(10) }
                 is AcquireResult.Acquired -> {
                     val lease = acq.lease
                     epochs += lease.epoch
@@ -159,6 +159,7 @@ object JvmFlogMultiProcessWorker {
                 else -> error("Unexpected hot-tree acquire: $acq")
             }
         }
+        check(committed == commits) { "Hot worker $workerId only committed $committed/$commits (busy=$busyCount)" }
         return "OK committed=$committed busy=$busyCount epochs=${epochs.joinToString(",")}"
     }
 }
