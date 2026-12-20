@@ -270,7 +270,7 @@ class SwarmCoordinator(
         val job = scope.launch(start = CoroutineStart.LAZY) { runMemberTurn(treeId, member, prompt, reservation, binding) }
         val started = mutex.withLock {
             val validState = current != null && current.state != BoardMemberState.CLOSED && current.generation == expectedGeneration
-            val busy = liveMembers[key]?.let { it.activeHandle != null || it.runnerJob?.isActive == true } == true
+            val busy = liveMembers[key]?.let { it.activeHandle != null || it.runnerJob?.isCompleted == false } == true
             if (fenced || key in closingMembers || key in closedMembers || !validState || busy) { job.cancel(); false }
             else { liveMembers[key] = LiveMember(treeId, member.memberId, SessionId(member.sessionId), BoardMemberState.RUNNING, runnerJob = job, activeWakeUpToSeq = reservation?.upToSeq); true }
         }
@@ -350,12 +350,12 @@ class SwarmCoordinator(
     }
 
     private suspend fun buildStatusSnapshot(treeId: TreeId, snap: BoardSnapshot): SwarmStatusSnapshot {
-        val liveMap = mutex.withLock { liveMembers.toMap() }
+        val liveMap = mutex.withLock { liveMembers.mapValues { (_, live) -> live.copy() } }
         val statuses = snap.members.values.map { rec ->
             val live = liveMap[treeId to rec.memberId]
             val effective = when {
                 rec.state == BoardMemberState.CLOSED -> BoardMemberState.CLOSED
-                live != null && live.activeHandle != null -> live.state
+                live != null && (live.activeHandle != null || live.runnerJob?.isCompleted == false) -> live.state
                 live != null && (live.state == BoardMemberState.FAILED || live.state == BoardMemberState.BLOCKED) -> live.state
                 else -> rec.state
             }
@@ -370,7 +370,7 @@ class SwarmCoordinator(
     }
 
     private suspend fun isMemberBusy(key: Pair<TreeId, String>): Boolean =
-        mutex.withLock { liveMembers[key]?.let { it.activeHandle != null || it.runnerJob?.isActive == true } ?: false }
+        mutex.withLock { liveMembers[key]?.let { it.activeHandle != null || it.runnerJob?.isCompleted == false } ?: false }
 
     private suspend fun countActiveRunning(treeId: TreeId, snap: BoardSnapshot): Int = mutex.withLock {
         snap.members.values.count { rec ->

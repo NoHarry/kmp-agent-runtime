@@ -53,6 +53,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -417,19 +418,21 @@ class TurnLifecycleAndPolicyEdgeTest {
             val s = rt.createSession()
             val liveStarted = mutableListOf<SessionItem.ToolCall>()
             val liveCompleted = mutableListOf<SessionItem.ToolCall>()
-            val sub = launch {
+            val subTurnDone = CompletableDeferred<Unit>()
+            val sub = launch(start = CoroutineStart.UNDISPATCHED) {
                 s.events().collect { ev ->
                     val te = (ev as? SessionEvent.Turn)?.event ?: return@collect
                     if (te is TurnEvent.ItemStarted && te.item is SessionItem.ToolCall) liveStarted += te.item as SessionItem.ToolCall
                     if (te is TurnEvent.ItemCompleted && te.item is SessionItem.ToolCall) liveCompleted += te.item as SessionItem.ToolCall
+                    if (te is TurnEvent.TurnCompleted) subTurnDone.complete(Unit)
                 }
             }
             val handle = s.startTurn(TurnInput.text("run"), TurnOptions(userReachable = true), TurnExecutionBinding(toolPolicyEvaluator = policy))
-            val handleJob = launch {
+            val handleJob = launch(start = CoroutineStart.UNDISPATCHED) {
                 handle.events.collect { ev -> if (ev is TurnEvent.ItemStarted && ev.item is SessionItem.Approval) (ev.item as SessionItem.Approval).deny("user-rejected") }
             }
             assertEquals(TurnStatus.COMPLETED, handle.await().status)
-            handleJob.join(); delay(20L); sub.cancel()
+            handleJob.join(); subTurnDone.await(); sub.cancel()
             val snapTools = s.snapshot().items.filterIsInstance<SessionItem.ToolCall>()
             assertEquals(listOf("read_file", "write_file", "delete_file"), snapTools.map { it.tool })
             assertEquals(snapTools.map { it.id }, liveStarted.map { it.id }, "Live ItemStarted IDs must match snapshot without duplicates")

@@ -53,11 +53,13 @@ class SynthesizedToolEventProjectionTest {
             val session = rt.createSession()
             val liveSessionTools = mutableListOf<SessionItem.ToolCall>()
             val handleTools = mutableListOf<SessionItem.ToolCall>()
+            val sessTurnDone = CompletableDeferred<Unit>()
             val sessJob = launch(start = CoroutineStart.UNDISPATCHED) {
                 session.events().collect { ev ->
                     val te = (ev as? SessionEvent.Turn)?.event ?: return@collect
                     if (te is TurnEvent.ItemStarted && te.item is SessionItem.ToolCall) liveSessionTools += te.item as SessionItem.ToolCall
                     if (te is TurnEvent.ItemCompleted && te.item is SessionItem.ToolCall) liveSessionTools += te.item as SessionItem.ToolCall
+                    if (te is TurnEvent.TurnCompleted) sessTurnDone.complete(Unit)
                 }
             }
             val handle = session.startTurn(TurnInput.text("call unknown"))
@@ -68,7 +70,7 @@ class SynthesizedToolEventProjectionTest {
                 }
             }
             assertEquals(TurnStatus.COMPLETED, handle.await().status)
-            handleJob.join(); delay(20L); sessJob.cancel()
+            handleJob.join(); sessTurnDone.await(); sessJob.cancel()
             val snapTools = session.snapshot().items.filterIsInstance<SessionItem.ToolCall>()
             assertEquals(1, snapTools.size)
             assertEquals(2, handleTools.size)

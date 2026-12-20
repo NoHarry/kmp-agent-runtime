@@ -3,6 +3,7 @@
 package cc.noharry.agent.kit.swarm
 
 import cc.noharry.agent.ApprovalPolicy
+import cc.noharry.agent.kit.board.BoardMemberState
 import cc.noharry.agent.kit.board.BoardService
 import cc.noharry.agent.kit.subagent.AgentPreset
 import cc.noharry.agent.runtime.DefaultAgentRuntime
@@ -60,6 +61,8 @@ class SwarmCoordinatorWaitTest {
             val coord = SwarmCoordinator(rt, rt, store, board, scope)
             val tools = SwarmToolProvider(coord, store)
             val added = coord.addMember(treeId, root.id, SwarmMemberSpec("worker-a", AgentPreset.WORKER, "work"))
+            assertEquals("Added member must report RUNNING immediately before turn handle attaches", BoardMemberState.RUNNING, added.state)
+            assertEquals(1, coord.status(treeId).activeRunningCount)
             val headBefore = board.snapshot(treeId).headSeq
 
             val waitDeferred = async(Dispatchers.Default) {
