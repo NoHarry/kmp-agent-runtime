@@ -108,6 +108,8 @@ internal fun computeObservationFingerprint(
     hasher.mixInt(viewport.logicalWidth)
     hasher.mixInt(viewport.logicalHeight)
     hasher.mixInt(viewport.rotation)
+    hasher.mixBoolean(state.screenOff)
+    hasher.mixBoolean(state.screenLocked)
     hasher.mixInt(elements.size)
     elements.forEach { element -> mixElement(hasher, element, viewport, jsonDescriptionActions) }
     hasher.mixInt(content.size)

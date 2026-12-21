@@ -15,6 +15,7 @@ internal enum class AndroidUseAction(val wireName: String) {
     TAP("tap"),
     LONG_PRESS("long_press"),
     SWIPE("swipe"),
+    PINCH("pinch"),
     DRAW_PATH("draw_path"),
     SCROLL("scroll"),
     INPUT_TEXT("input_text"),
@@ -68,6 +69,7 @@ internal class AndroidUseActionRunner(
         when (action) {
             AndroidUseAction.TAP, AndroidUseAction.LONG_PRESS -> press(action, args, requireNotNull(observation))
             AndroidUseAction.SWIPE -> swipe(args, requireNotNull(observation))
+            AndroidUseAction.PINCH -> pinch(args, requireNotNull(observation))
             AndroidUseAction.DRAW_PATH -> drawPath(args, requireNotNull(observation))
             AndroidUseAction.SCROLL -> scroll(args, requireNotNull(observation))
             AndroidUseAction.INPUT_TEXT -> inputText(args, requireNotNull(observation))
@@ -161,6 +163,29 @@ internal class AndroidUseActionRunner(
         return ActionOutcome.Done(ok, buildJsonObject { put("x", x); put("y", y); put("toX", toX); put("toY", toY) }, pathFocus(physicalPath))
     }
 
+    private suspend fun pinch(args: JsonObject, observation: Observation): ActionOutcome {
+        val x = args.int("x")
+        val y = args.int("y")
+        val scale = args.double("scale")
+        if (x == null || y == null || scale == null || scale !in MIN_PINCH_SCALE..MAX_PINCH_SCALE || scale == 1.0) {
+            return ActionOutcome.Refused(ARGUMENT_INVALID, "pinch needs viewport x, y and scale in [$MIN_PINCH_SCALE, $MAX_PINCH_SCALE] (not 1.0).")
+        }
+        val viewport = observation.viewport
+        if (!viewport.containsLogical(x, y)) return outOfBoundsRefused(viewport)
+        val duration = (args.long("durationMs") ?: DEFAULT_PINCH_MILLIS).coerceIn(MIN_PINCH_MILLIS, MAX_PINCH_MILLIS)
+        val (logical0, logical1) = buildPinchPaths(viewport, x, y, scale, duration)
+        if (observation.isBlockedPath(logical0) || observation.isBlockedPath(logical1)) return systemAreaRefused()
+        val physical0 = viewport.toPhysicalPath(logical0)
+        val physical1 = viewport.toPhysicalPath(logical1)
+        val preview = AndroidUseGesturePreview(
+            AndroidUseGesturePreview.Kind.SWIPE, viewport, logical0.start.x, logical0.start.y, logical0.end.x, logical0.end.y, duration, logical0,
+        )
+        val ok = gesture(preview) { device.multiStroke(viewport.displayId, listOf(physical0, physical1)) }
+        val focus = pathFocus(GesturePath(physical0.points + physical1.points, duration))
+        val target = buildJsonObject { put("x", x); put("y", y); put("scale", scale); put("durationMs", duration) }
+        return ActionOutcome.Done(ok, target, focus)
+    }
+
     private suspend fun drawPath(args: JsonObject, observation: Observation): ActionOutcome {
         val parsed = parseDrawPath(args, observation.viewport)
         if (parsed is DrawPathParse.Error) return parsed.refused
@@ -219,6 +244,10 @@ internal class AndroidUseActionRunner(
 
     private suspend fun inputText(args: JsonObject, observation: Observation): ActionOutcome {
         val text = args.string("text") ?: return ActionOutcome.Refused(ARGUMENT_INVALID, "input_text needs text.")
+        val append = parseOptionalBoolean(args, "append")
+            ?: return ActionOutcome.Refused(ARGUMENT_INVALID, "append must be a boolean.")
+        val submit = parseOptionalBoolean(args, "submit")
+            ?: return ActionOutcome.Refused(ARGUMENT_INVALID, "submit must be a boolean.")
         val elementId = args.string("elementId")
         val element = observation.element(elementId)
         if (elementId != null && element == null) return elementNotFound(elementId, observation)
@@ -226,8 +255,19 @@ internal class AndroidUseActionRunner(
             val (lx, ly) = observation.viewport.toLogical(target.node.bounds.centerX, target.node.bounds.centerY)
             AndroidUseGesturePreview(AndroidUseGesturePreview.Kind.TYPE, observation.viewport, lx, ly)
         }
-        val ok = gesture(preview) { device.setText(element?.node?.handle, text) }
-        return ActionOutcome.Done(ok, buildJsonObject { element?.let { put("elementId", it.id) } })
+        val ok = gesture(preview) { device.setText(element?.node?.handle, text, TextInputOptions(append = append, submit = submit)) }
+        val target = buildJsonObject {
+            element?.let { put("elementId", it.id) }
+            if (append) put("append", true)
+            if (submit) put("submit", true)
+        }
+        return ActionOutcome.Done(ok, target)
+    }
+
+    private fun parseOptionalBoolean(args: JsonObject, name: String): Boolean? {
+        val raw = args[name] ?: return false
+        if (raw is JsonNull) return false
+        return args.boolean(name)
     }
 
     private suspend fun setValue(args: JsonObject, observation: Observation): ActionOutcome {
@@ -275,19 +315,29 @@ internal class AndroidUseActionRunner(
         val elementId = args.string("elementId")
         if (elementId != null) {
             val element = observation.element(elementId) ?: return PressLookup.Error(elementNotFound(elementId, observation))
-            val bounds = element.node.bounds
-            val (lx, ly) = observation.viewport.toLogical(bounds.centerX, bounds.centerY)
-            val (px, py) = observation.viewport.toPhysical(lx, ly)
-            return PressLookup.Found(PressTarget(element, px, py, lx, ly))
+            return PressLookup.Found(elementPressTarget(element, observation.viewport))
+        }
+        val query = args.string("text")?.takeIf { it.isNotBlank() }
+        if (query != null) {
+            val matched = findElementByText(observation, query)
+                ?: return PressLookup.Error(ActionOutcome.Refused(ELEMENT_NOT_FOUND, "No element matching text \"$query\" in ${observation.id}."))
+            return PressLookup.Found(elementPressTarget(matched, observation.viewport))
         }
         val x = args.int("x")
         val y = args.int("y")
         if (x == null || y == null) {
-            return PressLookup.Error(ActionOutcome.Refused(ARGUMENT_INVALID, "tap and long_press need elementId or x and y."))
+            return PressLookup.Error(ActionOutcome.Refused(ARGUMENT_INVALID, "tap and long_press need elementId, text, or x and y."))
         }
         if (!observation.viewport.containsLogical(x, y)) return PressLookup.Error(outOfBoundsRefused(observation.viewport))
         val (px, py) = observation.viewport.toPhysical(x, y)
         return PressLookup.Found(PressTarget(null, px, py, x, y))
+    }
+
+    private fun elementPressTarget(element: ObservedElement, viewport: AndroidUseViewport): PressTarget {
+        val bounds = element.node.bounds
+        val (lx, ly) = viewport.toLogical(bounds.centerX, bounds.centerY)
+        val (px, py) = viewport.toPhysical(lx, ly)
+        return PressTarget(element, px, py, lx, ly)
     }
 
     private fun parseDrawPath(args: JsonObject, viewport: AndroidUseViewport): DrawPathParse {

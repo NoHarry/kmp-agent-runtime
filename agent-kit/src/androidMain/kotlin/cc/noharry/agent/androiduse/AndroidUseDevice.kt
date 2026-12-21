@@ -39,8 +39,11 @@ internal interface AndroidUseDevice {
     /** Dispatches a single continuous gesture path (tap, swipe, or multi-point draw_path) in physical display pixels. */
     suspend fun stroke(displayId: Int, path: GesturePath): Boolean
 
+    /** Dispatches multiple simultaneous gesture strokes (e.g., two-finger pinch) in physical display pixels. */
+    suspend fun multiStroke(displayId: Int, paths: List<GesturePath>): Boolean = paths.all { stroke(displayId, it) }
+
     /** Sets text on [handle], or on the focused editable node when [handle] is null. */
-    suspend fun setText(handle: Int?, text: String): Boolean
+    suspend fun setText(handle: Int?, text: String, options: TextInputOptions = TextInputOptions()): Boolean
 
     /** Sets a slider's value through accessibility; false when the node refuses it. */
     suspend fun setProgress(handle: Int, value: Float): Boolean
@@ -146,6 +149,10 @@ internal data class ScreenState(
     val rotation: Int = 0,
     /** Best-effort foreground activity or window class name for loop detection scoping. */
     val activityName: String = "",
+    /** True when the display is currently non-interactive / off. */
+    val screenOff: Boolean = false,
+    /** True when the keyguard lock screen is active. */
+    val screenLocked: Boolean = false,
 ) {
     fun inSystemArea(x: Int, y: Int): Boolean = systemAreas.any { it.contains(x, y) }
 
@@ -156,6 +163,8 @@ internal data class ScreenState(
         width,
         height,
         rotation,
+        screenOff,
+        screenLocked,
         nodes.map {
             listOf(
                 redactedNodeText(it),
@@ -185,6 +194,8 @@ internal class ScreenCapture(
     val width: Int,
     val height: Int,
     val signature: ByteArray? = null,
+    /** True when the captured frame is uniformly black (typical Android `FLAG_SECURE` window protection). */
+    val secureBlackFrame: Boolean = false,
 )
 
 /** True when two signatures differ in at least [VISUAL_CHANGE_CELLS] cells; null when they cannot be compared. */

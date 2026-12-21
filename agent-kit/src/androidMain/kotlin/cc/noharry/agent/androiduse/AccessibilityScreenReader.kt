@@ -38,6 +38,7 @@ internal class AccessibilityScreenReader(
         live.publish(displayId, liveNodes)
         val pkg = foregroundPackage(windows)
         val activity = AndroidUseServiceHolder.activityFor(pkg)
+        val screenStatus = readDeviceScreenStatus(service)
         return ScreenState(
             displayId = displayId,
             width = size.x,
@@ -47,6 +48,8 @@ internal class AccessibilityScreenReader(
             systemAreas = systemAreas(windows, size),
             rotation = rotation,
             activityName = activity,
+            screenOff = screenStatus.screenOff,
+            screenLocked = screenStatus.screenLocked,
         )
     }
 

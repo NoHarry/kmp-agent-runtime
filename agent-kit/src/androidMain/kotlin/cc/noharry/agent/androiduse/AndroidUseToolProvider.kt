@@ -301,7 +301,8 @@ class AndroidUseToolProvider internal constructor(
             runner.bounded { beforeCapture() }
             val capture = device.capture(displayId, viewport)
             if (capture != null) {
-                CaptureOutcome(capture, SCREENSHOT_ATTACHED, error = null)
+                val note = if (capture.secureBlackFrame) SCREENSHOT_SECURE_BLACK else SCREENSHOT_ATTACHED
+                CaptureOutcome(capture, note, error = null)
             } else {
                 CaptureOutcome(null, SCREENSHOT_UNAVAILABLE, error = null)
             }

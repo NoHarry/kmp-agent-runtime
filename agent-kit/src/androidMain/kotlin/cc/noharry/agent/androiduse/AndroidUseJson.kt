@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -62,6 +63,9 @@ internal fun JsonObject.long(name: String): Long? =
 internal fun JsonObject.double(name: String): Double? =
     (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
 
+internal fun JsonObject.boolean(name: String): Boolean? =
+    (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+
 /** A successful result; the observation's screenshot rides along as an image when attached. */
 internal fun successResult(observation: Observation, fields: JsonObjectBuilder.() -> Unit = {}): ToolCallResult =
     ToolCallResult(
@@ -98,6 +102,9 @@ internal fun Observation.toJson(): JsonObject = buildJsonObject {
     put("displayId", viewport.displayId)
     put("packageName", state.packageName)
     state.activityName.takeIf { it.isNotBlank() }?.let { put("activity", it) }
+    if (state.screenOff) put("screenOff", true)
+    if (state.screenLocked) put("screenLocked", true)
+    if (capture?.secureBlackFrame == true) put("secureScreen", true)
     put("coordinates", COORDINATES_VIEWPORT_PIXELS)
     put("viewport", viewport.toJson())
     capture?.let { image ->

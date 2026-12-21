@@ -41,13 +41,13 @@ internal fun actionToolDescriptor(fallbackOnly: Boolean = true, smartScreenshots
             } else {
                 "Android Use: open an app (launch_app) or go home (key); otherwise "
             }
-            ) + (if (fallbackOnly) "One" else "one") + " UI action (tap, long press, swipe, draw_path, scroll a list, type, set a " +
+            ) + (if (fallbackOnly) "One" else "one") + " UI action (tap, long press, swipe, pinch, draw_path, scroll a list, type, set a " +
             "slider, back) on the latest observation, then returns the next observation" +
-            (if (smartScreenshots) ". Prefer elementId; x/y and draw_path points use the observation's unified viewport coordinates. "
-             else " with a screenshot by default. Prefer elementId; x/y and draw_path points use the observation's unified viewport coordinates. ") +
+            (if (smartScreenshots) ". Prefer elementId (or text for tap/long_press); x/y and draw_path points use the observation's unified viewport coordinates. "
+             else " with a screenshot by default. Prefer elementId (or text for tap/long_press); x/y and draw_path points use the observation's unified viewport coordinates. ") +
             "Set includeScreenshot ('auto', 'always', 'never') to control whether the post-action observation attaches pixels. " +
-            "To see more of a list use scroll with direction (down shows what is below); keep swipe for drags and draw_path for multi-point strokes." +
-            chineseWords("操作屏幕：点击、长按、滑动、多点绘制路径、翻列表、输入文字、调滑块、返回。"),
+            "To see more of a list use scroll with direction (down shows what is below); use pinch for two-finger zoom, swipe for drags, and draw_path for multi-point strokes." +
+            chineseWords("操作屏幕：点击、长按、滑动、双指缩放、多点绘制路径、翻列表、输入文字、调滑块、返回。"),
         inputSchemaJson = ACTION_SCHEMA,
         effectKind = EFFECT_MUTATING,
     )
@@ -64,17 +64,20 @@ private val OBSERVE_SCHEMA = """
 
 private val ACTION_SCHEMA = """
     {"type":"object","required":["action"],"properties":{
-      "observationId":{"type":"string","description":"observationId of the latest observation of this display. Required for screen-targeted actions (tap, long_press, swipe, draw_path, scroll, input_text, set_value); optional and ignored for launch_app, key, and wait."},
-      "action":{"type":"string","enum":["tap","long_press","swipe","draw_path","scroll","input_text","set_value","key","launch_app","wait"]},
+      "observationId":{"type":"string","description":"observationId of the latest observation of this display. Required for screen-targeted actions (tap, long_press, swipe, pinch, draw_path, scroll, input_text, set_value); optional and ignored for launch_app, key, and wait."},
+      "action":{"type":"string","enum":["tap","long_press","swipe","pinch","draw_path","scroll","input_text","set_value","key","launch_app","wait"]},
       "elementId":{"type":"string","description":"Element id such as e3. Preferred over x/y for tap, long_press and input_text; for scroll, the list to scroll (default: the largest scrollable)."},
       "direction":{"type":"string","enum":["up","down","left","right"],"description":"For scroll: where the content you want is; down shows what is below."},
-      "x":{"type":"integer","minimum":0,"description":"Viewport x for tap, long_press, or swipe start."},
-      "y":{"type":"integer","minimum":0,"description":"Viewport y for tap, long_press, or swipe start."},
+      "x":{"type":"integer","minimum":0,"description":"Viewport x for tap, long_press, pinch center, or swipe start."},
+      "y":{"type":"integer","minimum":0,"description":"Viewport y for tap, long_press, pinch center, or swipe start."},
       "toX":{"type":"integer","minimum":0,"description":"Swipe end viewport x."},
       "toY":{"type":"integer","minimum":0,"description":"Swipe end viewport y."},
+      "scale":{"type":"number","minimum":0.1,"maximum":5.0,"description":"Zoom scale factor for pinch (>1 zooms in, <1 zooms out, must not be 1.0)."},
       "points":{"type":"array","minItems":2,"maxItems":64,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"additionalProperties":false},"description":"Ordered viewport waypoints [{x,y}, ...] for draw_path (2 to 64 points)."},
-      "durationMs":{"type":"integer","minimum":0,"maximum":5000,"description":"Long-press duration (500-5000 ms), swipe duration, draw_path duration (50-5000 ms), or how long to wait."},
-      "text":{"type":"string","description":"Text for input_text; replaces the field's content."},
+      "durationMs":{"type":"integer","minimum":0,"maximum":5000,"description":"Long-press duration (500-5000 ms), swipe/pinch duration, draw_path duration (50-5000 ms), or how long to wait."},
+      "text":{"type":"string","description":"Text for input_text, or label/description to match for text-targeted tap/long_press when elementId is omitted."},
+      "append":{"type":"boolean","default":false,"description":"For input_text: when true, appends text to existing non-password field content instead of replacing it."},
+      "submit":{"type":"boolean","default":false,"description":"For input_text: when true, triggers IME Enter/Search after typing (API 30+)."},
       "value":{"type":"number","description":"Target value for set_value on a slider element that has a range."},
       "key":{"type":"string","enum":["back","home","recents","notifications"]},
       "app":{"type":"string","description":"App label or package name for launch_app."},

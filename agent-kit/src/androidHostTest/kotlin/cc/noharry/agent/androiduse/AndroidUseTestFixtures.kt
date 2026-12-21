@@ -56,9 +56,13 @@ internal class FakeDevice : AndroidUseDevice {
     var displayOverrides = mutableMapOf<Int, DisplaySpec>()
     var systemAreas: List<PixelRect> = emptyList()
     var signatureSeed = 0
+    var secureBlackFrame = false
+    var screenOff = false
+    var screenLocked = false
     var captureReturnsNull = false
     var captureError: Exception? = null
     var lastPath: GesturePath? = null
+    var lastMultiPaths: List<GesturePath>? = null
     var staleHandles = false
     var strokeDelayMillis = 0L
     var captureDelayMillis = 0L
@@ -101,6 +105,8 @@ internal class FakeDevice : AndroidUseDevice {
             systemAreas = spec?.systemAreas ?: systemAreas,
             rotation = spec?.rotation ?: rotation,
             activityName = spec?.activityName ?: activityName,
+            screenOff = screenOff,
+            screenLocked = screenLocked,
         )
     }
 
@@ -112,7 +118,14 @@ internal class FakeDevice : AndroidUseDevice {
         captureError?.let { throw it }
         if (captureReturnsNull) return null
         val signature = currentSignature()
-        return ScreenCapture(byteArrayOf(1, 2, 3), MEDIA_TYPE_JPEG, viewport.logicalWidth, viewport.logicalHeight, signature)
+        return ScreenCapture(
+            bytes = byteArrayOf(1, 2, 3),
+            mediaType = MEDIA_TYPE_JPEG,
+            width = viewport.logicalWidth,
+            height = viewport.logicalHeight,
+            signature = signature,
+            secureBlackFrame = secureBlackFrame,
+        )
     }
 
     override suspend fun captureSignature(displayId: Int): ByteArray? {
@@ -137,9 +150,20 @@ internal class FakeDevice : AndroidUseDevice {
         return strokeResult
     }
 
-    override suspend fun setText(handle: Int?, text: String): Boolean = true.also {
+    override suspend fun multiStroke(displayId: Int, paths: List<GesturePath>): Boolean {
+        delay(strokeDelayMillis)
+        lastMultiPaths = paths
+        calls += "multiStroke:${paths.size}"
+        return strokeResult
+    }
+
+    override suspend fun setText(handle: Int?, text: String, options: TextInputOptions): Boolean = true.also {
         handle?.let(::checkFresh)
-        calls += "text:$handle:$text"
+        val suffix = buildString {
+            if (options.append) append(":append")
+            if (options.submit) append(":submit")
+        }
+        calls += "text:$handle:$text$suffix"
     }
 
     override suspend fun pressKey(key: GlobalKey): Boolean = true.also { calls += "key:${key.wireName}" }

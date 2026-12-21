@@ -35,6 +35,15 @@ internal class AndroidUseLease(private val idleMillis: Long = DEFAULT_LEASE_IDLE
         if (owner == runId) lastUsedAt = maxOf(lastUsedAt, nowMillis)
     }
 
+    /** Releases the screen immediately once [sessionId]'s turn ends so the next conversation need not wait out idle. */
+    @Synchronized
+    fun releaseSession(sessionId: String) {
+        if (ownerSession == sessionId) {
+            owner = null
+            ownerSession = null
+        }
+    }
+
     companion object {
         /** The lease every provider in this process shares. */
         val process = AndroidUseLease()

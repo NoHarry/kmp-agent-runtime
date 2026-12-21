@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.Display
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
@@ -86,25 +87,24 @@ internal class AccessibilityAndroidUseDevice(private val context: Context, obser
             .getOrDefault(DEFAULT_LONG_PRESS_TIMEOUT_MILLIS)
             .coerceAtLeast(1L)
 
-    override suspend fun stroke(displayId: Int, path: GesturePath): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+    override suspend fun stroke(displayId: Int, path: GesturePath): Boolean =
+        multiStroke(displayId, listOf(path))
+
+    override suspend fun multiStroke(displayId: Int, paths: List<GesturePath>): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || paths.isEmpty()) return false
         validateDisplay(displayId).requireValid()
         val connected = service ?: return false
-        return dispatch(connected, gestureOf(displayId, path))
+        return dispatch(connected, gestureOf(displayId, paths))
     }
 
-    override suspend fun setText(handle: Int?, text: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun setText(handle: Int?, text: String, options: TextInputOptions): Boolean = withContext(Dispatchers.IO) {
         val node = if (handle != null) {
             reader.node(handle) ?: throw StaleNodeException(handle)
         } else {
             service?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@withContext false
         }
-        if (!node.refresh() || !node.isEditable) return@withContext false
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val arguments = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        if (!node.refresh()) return@withContext false
+        performEnhancedTextInput(context, node, text, options)
     }
 
     override suspend fun setProgress(handle: Int, value: Float): Boolean = withContext(Dispatchers.IO) {
@@ -131,12 +131,19 @@ internal class AccessibilityAndroidUseDevice(private val context: Context, obser
         val apps = packageManager.queryIntentActivities(launcherIntent(), 0).map { info ->
             LauncherApp(info.loadLabel(packageManager).toString(), info.activityInfo.packageName, info.activityInfo.name)
         }
-        val matches = matchLauncherApps(apps, app)
+        val matches = matchLauncherAppsWithAliases(apps, app)
         when {
+            matches.isEmpty() && isCameraQuery(app) -> launchCameraIntent()
             matches.isEmpty() -> LaunchOutcome.NotFound
-            matches.size > 1 -> LaunchOutcome.Ambiguous(matches.map { it.label })
+            matches.size > 1 -> LaunchOutcome.Ambiguous(formatAmbiguousLabels(matches))
             else -> start(launcherIntent().setClassName(matches.single().packageName, matches.single().activityName))
         }
+    }
+
+    private fun launchCameraIntent(): LaunchOutcome {
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        val resolved = intent.resolveActivity(context.packageManager) ?: return LaunchOutcome.NotFound
+        return start(intent.setComponent(resolved))
     }
 
     private fun start(intent: Intent): LaunchOutcome {
@@ -214,14 +221,20 @@ internal class AccessibilityAndroidUseDevice(private val context: Context, obser
     }
 
     @TargetApi(Build.VERSION_CODES.N)
-    internal fun gestureOf(displayId: Int, path: GesturePath): GestureDescription {
+    internal fun gestureOf(displayId: Int, path: GesturePath): GestureDescription =
+        gestureOf(displayId, listOf(path))
+
+    @TargetApi(Build.VERSION_CODES.N)
+    internal fun gestureOf(displayId: Int, paths: List<GesturePath>): GestureDescription {
         if (displayId < 0) throw DisplayUnavailableException(DISPLAY_NOT_FOUND, displayNotFoundMessage(displayId))
         if (displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             throw DisplayUnavailableException(UNSUPPORTED_DISPLAY, unsupportedSecondaryDisplayMessage(displayId))
         }
-        val androidPath = androidPathOf(path)
+        require(paths.isNotEmpty()) { "Gesture requires at least one stroke path." }
         val builder = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(androidPath, 0, path.durationMs.coerceAtLeast(1)))
+        for (path in paths) {
+            builder.addStroke(GestureDescription.StrokeDescription(androidPathOf(path), 0, path.durationMs.coerceAtLeast(1)))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) builder.setDisplayId(displayId)
         return builder.build()
     }
@@ -301,7 +314,15 @@ internal class AccessibilityAndroidUseDevice(private val context: Context, obser
                 scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                 out.toByteArray()
             }
-            return ScreenCapture(bytes, MEDIA_TYPE_JPEG, scaled.width, scaled.height, signature(bitmap))
+            val sig = signature(bitmap)
+            return ScreenCapture(
+                bytes = bytes,
+                mediaType = MEDIA_TYPE_JPEG,
+                width = scaled.width,
+                height = scaled.height,
+                signature = sig,
+                secureBlackFrame = isBlackFrameSignature(sig),
+            )
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
