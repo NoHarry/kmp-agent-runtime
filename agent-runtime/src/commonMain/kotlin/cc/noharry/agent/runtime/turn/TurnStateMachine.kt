@@ -198,13 +198,17 @@ internal object TurnStateMachine {
         add(
             KernelEvent.ToolResult(
                 turnId, cmd.callId, cmd.toolName, cmd.output, cmd.status,
-                cmd.errorCode, cmd.commitStatus, cmd.providerId, cmd.operationId,
+                cmd.errorCode, cmd.commitStatus, cmd.providerId, cmd.operationId, cmd.modelOutput,
             ),
         )
     }
 
     private fun synthesizedToolStart(turnId: TurnId, call: PendingToolCall): KernelEvent.ToolStarted =
-        KernelEvent.ToolStarted(turnId, call.callId, call.toolName, ToolSource.BACKEND, argumentsJson = call.argumentsJson, acting = false, assistantText = call.assistantText, reasoning = call.reasoning, thinkingSignature = call.thinkingSignature)
+        KernelEvent.ToolStarted(
+            turnId, call.callId, call.toolName, ToolSource.BACKEND, argumentsJson = call.argumentsJson,
+            acting = false, assistantText = call.assistantText, reasoning = call.reasoning,
+            thinkingSignature = call.thinkingSignature, responseGroupId = call.responseGroupId,
+        )
 
     private fun continueAfterTool(
         state: TurnState,

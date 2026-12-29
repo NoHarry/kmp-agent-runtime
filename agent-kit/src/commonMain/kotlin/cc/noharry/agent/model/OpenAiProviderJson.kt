@@ -42,12 +42,13 @@ fun openAiRequest(
     body = buildJsonObject {
         val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
         val options = request.modelRef.providerOptions(OPENAI_PROVIDER_NAME, model, effectiveEffort)
+        val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
         put("model", model)
         // OpenAI's own API wants max_completion_tokens (its reasoning models refuse max_tokens); compatible services
         // and DeepSeek's own limit keep max_tokens.
         when {
-            maxOutputTokens != null && isOpenAiApi(baseUrl) -> put("max_completion_tokens", maxOutputTokens)
-            else -> (maxOutputTokens ?: modelOutputTokenLimit(model))?.let { put("max_tokens", it) }
+            effectiveMaxOut != null && isOpenAiApi(baseUrl) -> put("max_completion_tokens", effectiveMaxOut)
+            else -> (effectiveMaxOut ?: modelOutputTokenLimit(model))?.let { put("max_tokens", it) }
         }
         put("stream", stream)
         if (stream) {
@@ -140,9 +141,10 @@ internal fun openAiWireProfile(
     maxOutputTokens: Int?,
     reasoningEffort: String? = null,
 ): String {
+    val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
     val limit = when {
-        maxOutputTokens != null && isOpenAiApi(baseUrl) -> "max_completion_tokens=$maxOutputTokens"
-        else -> "max_tokens=" + ((maxOutputTokens ?: modelOutputTokenLimit(model))?.toString() ?: "none")
+        effectiveMaxOut != null && isOpenAiApi(baseUrl) -> "max_completion_tokens=$effectiveMaxOut"
+        else -> "max_tokens=" + ((effectiveMaxOut ?: modelOutputTokenLimit(model))?.toString() ?: "none")
     }
     val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
     val variant = buildJsonObject { putOpenAiVariant(request.modelRef.providerOptions(OPENAI_PROVIDER_NAME, model, effectiveEffort), baseUrl) }

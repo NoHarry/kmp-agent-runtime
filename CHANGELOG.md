@@ -34,7 +34,22 @@ and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protoco
     tools (`ToolBatchExecutor`, cap 8) with isolated execution, serial deterministic `OperationReconciler` settlement,
     per-tool `.flog` commits, and interrupt/timeout settlement with zero orphaned tool starts.
   - Added `PromptAssembler` system+tool overhead accounting, deterministic `ModelRequest.promptCacheKey = "session:<id>"`,
-    and single-retry aggressive compaction (`maxHistoryChars / 2`) on `PROVIDER_CONTEXT_WINDOW_EXCEEDED`.
+    durable `.flog` `v2.compaction.checkpoint` persistence across turns and reloads (preventing post-compaction
+    re-compaction thrashing while keeping `SessionSnapshot.items` lossless), per-turn `TurnExecutionBinding.maxHistoryChars`,
+    CJK/UTF-8 density calibration, and single-retry aggressive compaction (`maxHistoryChars / 2`) on
+    `PROVIDER_CONTEXT_WINDOW_EXCEEDED`.
+  - Upgraded `TieredCompactionStrategy` (`:agent-kit`) with two-pass source-preserving head+tail Layer-1
+    micro-pruning + hysteresis (`layer1TargetRatio`/`targetBudgetRatio`), positive-ROI cache-preservation gate
+    (`TieredCompactionConfig.microPruneMinReductionRatio = 0.35` so low-yield micro-prunes skip directly to Layer-2),
+    LLM-backed 6-section semantic handoff summarization (`withModelClient`, explicit non-thinking + bounded
+    `ModelRequest.maxOutputTokens`, iterative prior-checkpoint merging, circuit breaker, deterministic V2 fallback),
+    shared pure-KMP `ModelContextWindowCatalog` (backed by embedded `services.json`), server-default DeepSeek
+    reasoning preservation in `ModelVariantRegistry`, and `MetricsExportV1.compaction` efficiency telemetry
+    (`checkpointCount`, `modes`, `summarizerInputTokens`, `postCompactionCacheHitRate`).
+  - Added optional `@ExperimentalAgentRuntimeApi ToolCallResult.modelContent` dual-channel output (compact model
+    payload with lossless `resultJson` in `.flog`/host UI), `responseGroupId` multi-tool reasoning coalescing in
+    `SessionProjector` (eliminating duplicate reasoning replay and prefix divergence), and `PromptAssembler`
+    reasoning-char accounting.
   - Added `ModelEvent.ToolCallDelta` (with per-call `.toolprep.<tool>` provisional stream tracking and invalidation)
     and `TurnLifecycleHook.onTurnAdmitted(sessionId, handle)`.
   - Preserved frozen approval digests (`APPROVAL_DRIFT_REJECTED`), `EffectiveToolExecutionPolicy`,
@@ -56,6 +71,26 @@ and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protoco
     `ExecutionEvidenceLedger`), subagents and shared-board Swarm (`SwarmCoordinator`, `SwarmToolProvider`,
     `BoardService`), Markdown memory, tiered compaction, `TrajectoryProjector` + `MetricsExportV1`, canonical ACP, A2A,
     Android Use 2.0, and QuickJS execution.
+  - **Runtime & Coding Harness Hardening (1.0.0-SNAPSHOT additive API updates)**:
+    - Consumed `ToolDescriptor.parameterAliases` inside Ring-1 `ToolDispatcher.preflight` prior to approval freezing,
+      policy checks, and provider invocation (rejecting conflicting alias/canonical payloads with
+      `SCHEMA_VALIDATION_FAILED` and recording `aliasRemapped` counts in `v2.tool.started` / `MetricsExportV1`).
+    - Added optional default method `CompletionHook.evaluateBudgetHint(remainingBudgetMillis, round)` emitting a single
+      chronological `NoticeKind.BUDGET_LOW` reserve wrap-up hint without mutating the prompt cache prefix.
+    - Hardened `ExecutionEvidenceLedger` and `CodingVerificationHook` (thread-safe KMP lock,
+      `unresolvedVerificationFailures` pinned strictly to repeatable build/test/lint runners, heredoc `<<`/`<<-`/`<<<`
+      verification script parsing, natural non-subreaper process exit vs unverified kill distinction, invalid
+      target/shell-option exit handling, cross-language ephemeral cache filtering, selector/subcommand/target-aware
+      failure coverage, dry-run rejection, read-only `sed`, and background `poll_process`/`write_stdin` verification
+      settlement) and bound turn-scoped `CodingVerificationHook` evidence into `TieredCompactionStrategy` per turn in
+      `TurnEnvironmentFactory`.
+    - Extended `VfsSearchResult.Matches` (`truncated`, `truncationReason`) across `VfsFileSystem`, `VfsMemorySource`,
+      `VfsFileSource`, `SafVfsSource`, and `VfsRoomSource` to preserve partial search hits on budget limits, added
+      pure-KMP `VirtualWorkspaceToolProvider` / `WorkspaceBasicToolOptions` (`list_dir`, `read_file` with 2,000-line /
+      50 KiB / 2,000-char line-clip defaults, path-grouped `grep`, `write_file`, `edit_file`, and compact
+      `modelContent`) for Android/iOS/JVM hosts, and extended `TrajectoryForensicsSummary` / `MetricsExportV1` with
+      `noticeCountByKind`, `completionChallengeCount`/`completionChallenges`, `budgetLowNoticeCount`/`budgetLowNotices`,
+      and `aliasRemappedCalls`/`aliasRemapped`.
 - **Breaking. Canonical App Server & Protocol v3 (`:agent-app-protocol`, `:agent-kit`, experimental).**
   - Cut `:agent-app-protocol` over to `PROTOCOL_VERSION = 3` (`session/*` methods, zero `thread/*` aliases) and
     `AppClient`; unified JVM, Android, and iOS onto pure-KMP `AppServer`, `AppServerPlugin`, and

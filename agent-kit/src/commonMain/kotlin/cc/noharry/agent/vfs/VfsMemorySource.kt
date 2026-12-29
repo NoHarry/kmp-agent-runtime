@@ -124,16 +124,30 @@ class VfsMemorySource(
         val matcher = VfsSearchMatcher(pattern)
         var scanned = 0L
         val matches = mutableListOf<VfsSearchMatch>()
-        selected.forEach { (path, text) ->
+        var truncated = false
+        var truncationReason: String? = null
+        for ((path, text) in selected) {
             scanned += text.utf8EncodedSize()
-            if (scanned > maxScanBytes) return VfsSearchResult.BudgetExceeded
-            text.lineSequence().forEachIndexed { index, line ->
-                if (matches.size < maxMatches && matcher.matches(line)) {
-                    matches += VfsSearchMatch(path, index + 1, line)
+            if (scanned > maxScanBytes) {
+                return if (matches.isNotEmpty()) {
+                    VfsSearchResult.Matches(matches, scannedBytes = scanned, truncated = true, truncationReason = "SCAN_BUDGET")
+                } else {
+                    VfsSearchResult.BudgetExceeded
                 }
             }
+            text.lineSequence().forEachIndexed { index, line ->
+                if (matcher.matches(line)) {
+                    if (matches.size < maxMatches) {
+                        matches += VfsSearchMatch(path, index + 1, line)
+                    } else {
+                        truncated = true
+                        truncationReason = truncationReason ?: "MATCH_LIMIT"
+                    }
+                }
+            }
+            if (truncated) break
         }
-        return VfsSearchResult.Matches(matches, scannedBytes = scanned)
+        return VfsSearchResult.Matches(matches, scannedBytes = scanned, truncated = truncated, truncationReason = truncationReason)
     }
 
     override suspend fun deleteTree(relativePath: String): Boolean = lock.withLock {

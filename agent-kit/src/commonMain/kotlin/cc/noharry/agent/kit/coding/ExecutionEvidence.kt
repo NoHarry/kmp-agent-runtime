@@ -1,5 +1,7 @@
 package cc.noharry.agent.kit.coding
 
+import cc.noharry.agent.kit.internal.KitReentrantLock
+import cc.noharry.agent.kit.internal.withLock
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 
 /** Composite key preventing a reused tool callId across rounds from promoting a rejected write. */
@@ -44,10 +46,11 @@ data class ExecutionEvidenceSnapshot(
     val unresolvedOperations: List<UnresolvedOperationRecord> = emptyList(),
     val lastCheckFailed: Boolean = false,
     val lastFailedExitCode: Int? = null,
+    val unresolvedVerificationFailures: List<String> = emptyList(),
 ) {
     val needsVerification: Boolean get() = mutationSeq > verifiedMutationSeq
     val hasBlockingIssues: Boolean
-        get() = runningProcesses.isNotEmpty() || unresolvedOperations.isNotEmpty() || lastCheckFailed || needsVerification
+        get() = runningProcesses.isNotEmpty() || unresolvedOperations.isNotEmpty() || lastCheckFailed || unresolvedVerificationFailures.isNotEmpty() || needsVerification
 
     fun unmetReasons(): List<String> = buildList {
         if (runningProcesses.isNotEmpty()) {
@@ -56,7 +59,9 @@ data class ExecutionEvidenceSnapshot(
         if (unresolvedOperations.isNotEmpty()) {
             add("unresolved operation(s) [${unresolvedOperations.take(4).joinToString(", ") { "${it.toolName}:${it.operationId}" }}] remain pending")
         }
-        if (lastCheckFailed) {
+        if (unresolvedVerificationFailures.isNotEmpty()) {
+            add("unresolved failing verification check(s) [${unresolvedVerificationFailures.take(3).joinToString(", ") { it.take(80) }}] remain failing")
+        } else if (lastCheckFailed) {
             add("most recent verification command failed${lastFailedExitCode?.let { " (exit=$it)" }.orEmpty()}")
         }
         if (needsVerification) {
@@ -95,6 +100,7 @@ data class ExecutionEvidenceSnapshot(
  */
 @ExperimentalAgentRuntimeApi
 class ExecutionEvidenceLedger {
+    private val lock = KitReentrantLock()
     private var mutationSeq: Long = 0L
     private var verifiedMutationSeq: Long = 0L
     private var lastCheckFailed: Boolean = false
@@ -104,32 +110,35 @@ class ExecutionEvidenceLedger {
     private val verificationChecks = mutableListOf<VerificationCheckRecord>()
     private val runningProcesses = LinkedHashMap<String, BackgroundProcessRecord>()
     private val unresolvedOperations = LinkedHashMap<String, UnresolvedOperationRecord>()
+    private val unresolvedFailures = LinkedHashMap<String, String>()
+    private val unverifiedKillIds = linkedSetOf<String>()
 
     /** Records a mutation tool outcome; a reused `(round, callId)` cannot promote a rejected edit. */
     fun recordMutationAttempt(
         round: Int, callId: String, path: String, toolName: String,
         succeeded: Boolean, failureReason: String? = null, recordedAtEpochMillis: Long = 0L,
-    ): Boolean {
+    ): Boolean = lock.withLock {
         val key = ToolInvocationKey(round, callId)
         val cleanPath = path.trim()
         if (!succeeded) {
             rejectedByKey[key] = RejectedEditRecord(key, cleanPath, toolName, failureReason?.takeIf { it.isNotBlank() } ?: "rejected", recordedAtEpochMillis)
-            return false
+            return@withLock false
         }
-        if (key in rejectedByKey) return false
-        if (isScratchPath(cleanPath)) return true
+        if (key in rejectedByKey) return@withLock false
+        if (VerificationScopeMatcher.isEphemeralOrScratchPath(cleanPath)) return@withLock true
         mutationSeq += 1L
         verifiedMutations += MutationRecord(mutationSeq, key, cleanPath, toolName, recordedAtEpochMillis)
-        return true
+        true
     }
 
     /** Records an external workspace mutation (e.g. shell write) invalidating prior verification. */
     fun recordShellWorkspaceMutation(
         round: Int, callId: String, paths: List<String>, toolName: String = "exec_command", recordedAtEpochMillis: Long = 0L,
-    ) {
+    ) = lock.withLock {
+        val effective = paths.map { it.trim() }.filter { it.isNotEmpty() && !VerificationScopeMatcher.isEphemeralOrScratchPath(it) }
+        if (paths.isNotEmpty() && effective.isEmpty()) return@withLock
         val key = ToolInvocationKey(round, callId)
         mutationSeq += 1L
-        val effective = paths.map { it.trim() }.filter { it.isNotEmpty() && !isScratchPath(it) }
         if (effective.isEmpty()) {
             verifiedMutations += MutationRecord(mutationSeq, key, "<workspace>", toolName, recordedAtEpochMillis)
         } else {
@@ -140,60 +149,76 @@ class ExecutionEvidenceLedger {
     /** Records a shell verification check; read-only, non-verifying, and masked pipeline commands never clear pending mutations or trip `lastCheckFailed`. */
     fun recordVerificationCheck(
         round: Int, callId: String, command: String, passed: Boolean,
-        exitCode: Int? = null, startedAtMutationSeq: Long = mutationSeq, recordedAtEpochMillis: Long = 0L,
-    ): VerificationCheckRecord {
+        exitCode: Int? = null, startedAtMutationSeq: Long = currentMutationSeq(), recordedAtEpochMillis: Long = 0L,
+    ): VerificationCheckRecord = lock.withLock {
         val trusted = isTrustedVerificationCommand(command)
         val counts = trusted && startedAtMutationSeq >= mutationSeq
         val effectiveVerifiedSeq = if (passed && counts) {
-            lastCheckFailed = false; lastFailedExitCode = null
-            verifiedMutationSeq = maxOf(verifiedMutationSeq, mutationSeq); verifiedMutationSeq
+            val clearedKeys = unresolvedFailures.entries
+                .filter { (_, failingCmd) -> VerificationScopeMatcher.doesPassingCommandCoverFailure(command, failingCmd) }
+                .map { it.key }
+            clearedKeys.forEach(unresolvedFailures::remove)
+            lastCheckFailed = unresolvedFailures.isNotEmpty()
+            if (!lastCheckFailed) {
+                lastFailedExitCode = null
+                verifiedMutationSeq = maxOf(verifiedMutationSeq, mutationSeq)
+            }
+            verifiedMutationSeq
         } else {
-            if (!passed && trusted) { lastCheckFailed = true; lastFailedExitCode = exitCode }
+            if (!passed && trusted) {
+                if (VerificationScopeMatcher.isPersistentVerificationRunner(command)) {
+                    unresolvedFailures[VerificationScopeMatcher.normalizeCommandKey(command)] = command.trim()
+                }
+                lastCheckFailed = true
+                lastFailedExitCode = exitCode
+            }
             verifiedMutationSeq
         }
         val record = VerificationCheckRecord(ToolInvocationKey(round, callId), command.trim(), passed, exitCode, counts, effectiveVerifiedSeq, recordedAtEpochMillis)
         verificationChecks += record
-        return record
+        record
     }
 
-    fun recordProcessStarted(processId: String, command: String): BackgroundProcessRecord {
+    fun recordProcessStarted(processId: String, command: String): BackgroundProcessRecord = lock.withLock {
         require(processId.isNotBlank()) { "processId must not be blank." }
-        return BackgroundProcessRecord(processId, command.trim(), running = true, startedAtMutationSeq = mutationSeq)
+        BackgroundProcessRecord(processId, command.trim(), running = true, startedAtMutationSeq = mutationSeq)
             .also { runningProcesses[processId] = it }
     }
 
-    fun hasUnverifiedKill(processId: String): Boolean =
+    fun hasUnverifiedKill(processId: String): Boolean = lock.withLock {
         runningProcesses[processId]?.let { !it.terminationVerified && it.exitCode != null || (it.running && !it.terminationVerified && processId in unverifiedKillIds) } == true
-
-    private val unverifiedKillIds = linkedSetOf<String>()
+    }
 
     /** Removes a process from running blockers ONLY when [terminationVerified] is true. */
-    fun recordProcessTerminated(processId: String, exitCode: Int? = null, terminationVerified: Boolean): Boolean {
+    fun recordProcessTerminated(processId: String, exitCode: Int? = null, terminationVerified: Boolean): Boolean = lock.withLock {
         val existing = runningProcesses[processId]
         if (!terminationVerified) {
             unverifiedKillIds += processId
             runningProcesses[processId] = existing?.copy(running = true, terminationVerified = false, exitCode = exitCode)
                 ?: BackgroundProcessRecord(processId, "<unknown>", running = true, terminationVerified = false, exitCode = exitCode)
-            return false
+            return@withLock false
         }
         unverifiedKillIds.remove(processId)
         runningProcesses.remove(processId)
-        return true
+        true
     }
 
-    fun recordUnresolvedOperation(operationId: String, toolName: String, reason: String) {
+    fun recordUnresolvedOperation(operationId: String, toolName: String, reason: String) = lock.withLock {
         require(operationId.isNotBlank()) { "operationId must not be blank." }
         unresolvedOperations[operationId] = UnresolvedOperationRecord(operationId, toolName, reason)
     }
 
-    fun resolveOperation(operationId: String): Boolean = unresolvedOperations.remove(operationId) != null
-    fun currentMutationSeq(): Long = mutationSeq
+    fun resolveOperation(operationId: String): Boolean = lock.withLock { unresolvedOperations.remove(operationId) != null }
+    fun currentMutationSeq(): Long = lock.withLock { mutationSeq }
+    internal fun activeProcess(processId: String): BackgroundProcessRecord? = lock.withLock { runningProcesses[processId] }
 
-    fun snapshot(): ExecutionEvidenceSnapshot = ExecutionEvidenceSnapshot(
-        mutationSeq, verifiedMutationSeq, verifiedMutations.toList(), rejectedByKey.values.toList(),
-        verificationChecks.toList(), runningProcesses.values.toList(), unresolvedOperations.values.toList(),
-        lastCheckFailed, lastFailedExitCode,
-    )
+    fun snapshot(): ExecutionEvidenceSnapshot = lock.withLock {
+        ExecutionEvidenceSnapshot(
+            mutationSeq, verifiedMutationSeq, verifiedMutations.toList(), rejectedByKey.values.toList(),
+            verificationChecks.toList(), runningProcesses.values.toList(), unresolvedOperations.values.toList(),
+            lastCheckFailed, lastFailedExitCode, unresolvedFailures.values.toList(),
+        )
+    }
 }
 
 private enum class ShellFrame { SINGLE_QUOTE, DOUBLE_QUOTE, CMD_SUB, PAREN, BACKTICK }
@@ -203,20 +228,108 @@ private enum class SegmentRole { READONLY, MUTATING, VERIFYING }
 internal fun hasMutatingShellSegment(rawCommand: String): Boolean {
     val cmd = rawCommand.replace("\\\r\n", " ").replace("\\\n", " ").trim()
     if (cmd.isEmpty()) return false
-    if (cmd.startsWith("cat >") || cmd.startsWith("cat>") || hasTopLevelWriteRedirect(cmd)) return true
-    val segments = splitTopLevelSegments(cmd, allowPipesAndOr = true) ?: return "<<" in cmd
+    val stripped = stripHeredocBodies(cmd) ?: return true
+    if (stripped.startsWith("cat >") || stripped.startsWith("cat>") || hasTopLevelWriteRedirect(stripped)) return true
+    val segments = splitTopLevelSegments(stripped, allowPipesAndOr = true) ?: return "<<" in stripped
     return segments.any { classifyVerificationSegment(it) == SegmentRole.MUTATING }
 }
 
 internal fun isTrustedVerificationCommand(rawCommand: String): Boolean {
     val cmd = rawCommand.replace("\\\r\n", " ").replace("\\\n", " ").trim()
     if (cmd.isEmpty() || cmd.startsWith("cat >") || cmd.startsWith("cat>")) return false
-    val segments = splitTopLevelSegments(cmd, allowPipesAndOr = false) ?: return false
+    val stripped = stripHeredocBodies(cmd) ?: return false
+    if (VerificationScopeMatcher.isDryRunOrCollectOnly(stripped)) return false
+    val segments = splitTopLevelSegments(stripped, allowPipesAndOr = false) ?: return false
     if (segments.isEmpty()) return false
     val roles = segments.map(::classifyVerificationSegment)
     val lastVerifyingIdx = roles.indexOfLast { it == SegmentRole.VERIFYING }
     if (lastVerifyingIdx < 0) return false
     return (lastVerifyingIdx + 1 until roles.size).none { roles[it] == SegmentRole.MUTATING }
+}
+
+private data class PendingHeredoc(val delimiter: String, val stripTabs: Boolean)
+
+/** Strips stdin bodies of top-level `<<` / `<<-` heredocs while preserving header redirects/operators; returns null on unterminated heredoc. */
+internal fun stripHeredocBodies(cmd: String): String? {
+    if ("<<" !in cmd) return cmd
+    val stack = ArrayDeque<ShellFrame>()
+    val pending = ArrayDeque<PendingHeredoc>()
+    val out = StringBuilder(cmd.length)
+    var i = 0
+    while (i < cmd.length) {
+        if (stack.isNotEmpty()) {
+            val nextIdx = advanceInsideFrame(cmd, i, stack)
+            out.append(cmd, i, nextIdx)
+            i = nextIdx
+            continue
+        }
+        val ch = cmd[i]
+        val next = cmd.getOrNull(i + 1)
+        when {
+            ch == '\\' && next != null -> { out.append(cmd, i, i + 2); i += 2 }
+            ch == '\'' -> { stack.addLast(ShellFrame.SINGLE_QUOTE); out.append(ch); i += 1 }
+            ch == '"' -> { stack.addLast(ShellFrame.DOUBLE_QUOTE); out.append(ch); i += 1 }
+            ch == '`' -> { stack.addLast(ShellFrame.BACKTICK); out.append(ch); i += 1 }
+            (ch == '$' || ch == '<' || ch == '>') && next == '(' -> { stack.addLast(ShellFrame.CMD_SUB); out.append(cmd, i, i + 2); i += 2 }
+            ch == '<' && next == '<' -> {
+                if (cmd.getOrNull(i + 2) == '<') { out.append("<<<"); i += 3 }
+                else {
+                    val parsed = parseHeredocHeader(cmd, i) ?: return null
+                    out.append(cmd, i, parsed.second)
+                    pending.addLast(parsed.first)
+                    i = parsed.second
+                }
+            }
+            ch == '\n' && pending.isNotEmpty() -> {
+                out.append('\n')
+                i = consumePendingHeredocs(cmd, i + 1, pending) ?: return null
+            }
+            else -> { out.append(ch); i += 1 }
+        }
+    }
+    return if (pending.isEmpty()) out.toString() else null
+}
+
+private fun parseHeredocHeader(cmd: String, start: Int): Pair<PendingHeredoc, Int>? {
+    var i = start + 2
+    val stripTabs = cmd.getOrNull(i) == '-'
+    if (stripTabs) i += 1
+    while (i < cmd.length && (cmd[i] == ' ' || cmd[i] == '\t')) i += 1
+    if (i >= cmd.length || cmd[i] == '\n') return null
+    val delim = StringBuilder()
+    var quote: Char? = null
+    while (i < cmd.length) {
+        val c = cmd[i]
+        when {
+            quote != null -> if (c == quote) quote = null else delim.append(c)
+            c == '\'' || c == '"' -> quote = c
+            c == '\\' && i + 1 < cmd.length -> { delim.append(cmd[i + 1]); i += 1 }
+            c.isWhitespace() || c in ";|&><()" -> break
+            else -> delim.append(c)
+        }
+        i += 1
+    }
+    if (quote != null || delim.isEmpty()) return null
+    return PendingHeredoc(delim.toString(), stripTabs) to i
+}
+
+private fun consumePendingHeredocs(cmd: String, start: Int, pending: ArrayDeque<PendingHeredoc>): Int? {
+    var pos = start
+    while (pending.isNotEmpty()) {
+        val hd = pending.removeFirst()
+        var matched = false
+        while (pos <= cmd.length) {
+            val nl = cmd.indexOf('\n', pos)
+            val lineEnd = if (nl < 0) cmd.length else nl
+            val rawLine = cmd.substring(pos, lineEnd).trimEnd('\r')
+            val candidate = if (hd.stripTabs) rawLine.trimStart('\t') else rawLine
+            pos = if (nl < 0) cmd.length + 1 else nl + 1
+            if (candidate == hd.delimiter) { matched = true; break }
+            if (nl < 0) break
+        }
+        if (!matched) return null
+    }
+    return pos.coerceAtMost(cmd.length)
 }
 
 private fun classifyVerificationSegment(segment: String): SegmentRole {
@@ -225,6 +338,13 @@ private fun classifyVerificationSegment(segment: String): SegmentRole {
     val token = words.firstOrNull()?.trim('"', '\'')?.substringAfterLast('/').orEmpty()
     if (token.isEmpty()) return SegmentRole.READONLY
     if (token in MUTATING_NON_VERIFY_COMMANDS) return SegmentRole.MUTATING
+    if (token == "sed") {
+        val inPlace = words.drop(1).any { w ->
+            val clean = w.trim('"', '\'')
+            clean == "-i" || clean.startsWith("-i") || clean == "--in-place" || clean.startsWith("--in-place=")
+        }
+        return if (inPlace) SegmentRole.MUTATING else SegmentRole.READONLY
+    }
     if (token == "git") {
         val found = gitSubcommandWithIndex(words) ?: return SegmentRole.READONLY
         val (sub, subIdx) = found
@@ -339,7 +459,7 @@ private fun splitTopLevelSegments(cmd: String, allowPipesAndOr: Boolean): List<S
             ch == '"' -> { stack.addLast(ShellFrame.DOUBLE_QUOTE); i += 1 }
             ch == '`' -> { stack.addLast(ShellFrame.BACKTICK); i += 1 }
             (ch == '$' || ch == '<' || ch == '>') && next == '(' -> { stack.addLast(ShellFrame.CMD_SUB); i += 2 }
-            ch == '<' && next == '<' -> if (allowPipesAndOr) i += 2 else return null
+            ch == '<' && next == '<' -> i += if (cmd.getOrNull(i + 2) == '<') 3 else 2
             ch == '|' -> {
                 if (!allowPipesAndOr) return null
                 addTrimmedSegment(segments, cmd, segStart, i)
@@ -420,12 +540,9 @@ private fun addTrimmedSegment(out: MutableList<String>, text: String, start: Int
     if (trimmed.isNotEmpty()) out += trimmed
 }
 
-private fun isScratchPath(path: String): Boolean =
-    path == "/scratch" || path.startsWith("/scratch/") || path == "scratch" || path.startsWith("scratch/")
-
 private val ENV_ASSIGNMENT_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]*=[\s\S]*""")
 private val READONLY_COMMANDS = setOf("pwd", "ls", "dir", "cd", "whoami", "id", "date", "true", "which", "type", "printenv", "cat", "head", "tail", "wc", "stat", "file", "echo", "printf", "rg", "grep")
-private val MUTATING_NON_VERIFY_COMMANDS = setOf("sed", "mkdir", "cp", "mv", "rm", "touch", "chmod", "ln", "tee", "patch", "truncate", "install", "dd")
+private val MUTATING_NON_VERIFY_COMMANDS = setOf("mkdir", "cp", "mv", "rm", "touch", "chmod", "ln", "tee", "patch", "truncate", "install", "dd")
 private val GIT_READONLY_SUBCMDS = setOf(
     "status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "describe", "grep",
     "shortlog", "blame", "cat-file", "ls-tree", "merge-base", "name-rev", "rev-list",

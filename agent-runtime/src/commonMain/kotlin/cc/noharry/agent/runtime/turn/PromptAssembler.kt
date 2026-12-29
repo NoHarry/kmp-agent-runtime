@@ -2,6 +2,7 @@
 
 package cc.noharry.agent.runtime.turn
 
+import cc.noharry.agent.Usage
 import cc.noharry.agent.session.CompactionRequest
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.ContextContribution
@@ -30,6 +31,10 @@ internal data class AssembledPrompt(
     val summaryChars: Int,
     val headerDigest: String,
     val compactedHistory: List<ModelMessage> = emptyList(),
+    val compactionMode: String? = null,
+    val beforeChars: Int = 0,
+    val afterChars: Int = 0,
+    val summarizerUsage: Usage? = null,
 )
 
 /**
@@ -129,6 +134,10 @@ internal class PromptAssembler(
             summaryChars = outcome.summaryChars,
             headerDigest = digest,
             compactedHistory = outcome.messages,
+            compactionMode = outcome.mode,
+            beforeChars = outcome.beforeChars,
+            afterChars = outcome.afterChars,
+            summarizerUsage = outcome.summarizerUsage,
         )
     }
 
@@ -139,12 +148,24 @@ internal class PromptAssembler(
         compactionOverride: CompactionStrategy? = null,
     ): List<ModelMessage> = compactWithTelemetry(sessionId, turnId, history, compactionOverride, maxHistoryChars, forceCompact = false).messages
 
-    private data class CompactOutcome(val messages: List<ModelMessage>, val compacted: Boolean, val summaryChars: Int)
+    private data class CompactOutcome(
+        val messages: List<ModelMessage>,
+        val compacted: Boolean,
+        val summaryChars: Int,
+        val mode: String? = null,
+        val beforeChars: Int = 0,
+        val afterChars: Int = 0,
+        val summarizerUsage: Usage? = null,
+    )
 
     private fun computeHistoryBudget(totalBudgetChars: Int, prefix: CapturedPrefix, tools: List<ModelTool>): Int {
         val overhead = prefix.systemPrompt.length + estimateChars(prefix.prefixMessages) + estimateToolChars(tools)
         val remaining = totalBudgetChars - overhead
-        val floor = minOf(totalBudgetChars, MIN_HISTORY_BUDGET_FLOOR_CHARS).coerceAtLeast(1)
+        val floor = if (totalBudgetChars >= LARGE_BUDGET_FLOOR_THRESHOLD) {
+            minOf(totalBudgetChars / 4, MIN_LARGE_HISTORY_BUDGET_FLOOR_CHARS)
+        } else {
+            minOf(totalBudgetChars, MIN_HISTORY_BUDGET_FLOOR_CHARS)
+        }.coerceAtLeast(1)
         return remaining.coerceAtLeast(floor)
     }
 
@@ -158,7 +179,7 @@ internal class PromptAssembler(
     ): CompactOutcome {
         val currentChars = estimateChars(history)
         if (!forceCompact && currentChars <= historyBudgetChars) {
-            return CompactOutcome(history, compacted = false, summaryChars = 0)
+            return CompactOutcome(history, compacted = false, summaryChars = 0, beforeChars = currentChars, afterChars = currentChars)
         }
         val effectiveBudget = if (forceCompact && currentChars <= historyBudgetChars) {
             (currentChars / 2).coerceAtLeast(1)
@@ -176,11 +197,26 @@ internal class PromptAssembler(
             }
             if (result != null && result.messages.isNotEmpty() && hasBalancedToolPairs(result.messages)) {
                 val bounded = enforceHardCharBudget(result.messages, effectiveBudget)
-                return CompactOutcome(bounded, compacted = true, summaryChars = result.summaryText?.length ?: 0)
+                return CompactOutcome(
+                    messages = bounded,
+                    compacted = true,
+                    summaryChars = result.summaryText?.length ?: 0,
+                    mode = result.mode,
+                    beforeChars = currentChars,
+                    afterChars = estimateChars(bounded),
+                    summarizerUsage = result.summarizerUsage,
+                )
             }
         }
         val trimmed = enforceHardCharBudget(history, effectiveBudget)
-        return CompactOutcome(trimmed, compacted = true, summaryChars = 0)
+        return CompactOutcome(
+            messages = trimmed,
+            compacted = true,
+            summaryChars = 0,
+            mode = "FALLBACK_TRIM",
+            beforeChars = currentChars,
+            afterChars = estimateChars(trimmed),
+        )
     }
 
     private fun appendContribution(
@@ -209,9 +245,16 @@ internal class PromptAssembler(
 
     companion object {
         private const val MIN_HISTORY_BUDGET_FLOOR_CHARS = 64
+        private const val LARGE_BUDGET_FLOOR_THRESHOLD = 8_000
+        private const val MIN_LARGE_HISTORY_BUDGET_FLOOR_CHARS = 2_000
 
         internal fun estimateChars(messages: List<ModelMessage>): Int =
-            messages.sumOf { it.content.length + (it.toolArgumentsJson?.length ?: 0) + (it.assistantText.length) }
+            messages.sumOf {
+                it.content.length +
+                    (it.toolArgumentsJson?.length ?: 0) +
+                    it.assistantText.length +
+                    (it.reasoningContent?.length ?: 0)
+            }
 
         internal fun estimateToolChars(tools: List<ModelTool>): Int =
             tools.sumOf { it.name.length + it.description.length + it.schemaJson.length }
@@ -229,13 +272,21 @@ internal class PromptAssembler(
             return openCalls.isEmpty()
         }
 
-        /** Safe kernel fallback keeping the first user objective and newest balanced suffix under [targetChars]. */
+        /** Safe kernel fallback keeping the first user objective, any compaction summary, and newest balanced suffix under [targetChars]. */
         internal fun fallbackPairSafeTrim(history: List<ModelMessage>, targetChars: Int): List<ModelMessage> {
             if (history.size <= 2) return history
-            val firstUser = history.firstOrNull { it.role == "user" }
+            val latestSummaryIdx = history.indexOfLast { isCompactionSummary(it) }
+            val latestSummary = latestSummaryIdx.takeIf { it >= 0 }?.let { history[it] }
+            val firstUserIdx = if (latestSummaryIdx == 0) {
+                -1
+            } else {
+                history.indexOfFirst { it.role == "user" && !isCompactionSummary(it) }
+                    .takeIf { it >= 0 && (latestSummaryIdx < 0 || it < latestSummaryIdx) && it < history.lastIndex } ?: -1
+            }
+            val firstUser = firstUserIdx.takeIf { it >= 0 }?.let { history[it] }
             val groups = groupAtomicTurns(history)
             val kept = ArrayDeque<List<ModelMessage>>()
-            var chars = firstUser?.content?.length ?: 0
+            var chars = (firstUser?.content?.length ?: 0) + (latestSummary?.content?.length ?: 0)
             for (i in groups.lastIndex downTo 0) {
                 val g = groups[i]
                 val gChars = estimateChars(g)
@@ -244,10 +295,15 @@ internal class PromptAssembler(
                 chars += gChars
             }
             val result = mutableListOf<ModelMessage>()
-            if (firstUser != null && kept.firstOrNull()?.firstOrNull() !== firstUser) result += firstUser
+            val keptSet = kept.flatten()
+            if (firstUser != null && keptSet.none { it === firstUser }) result += firstUser
+            if (latestSummary != null && keptSet.none { it === latestSummary }) result += latestSummary
             kept.forEach { result.addAll(it) }
             return result
         }
+
+        private fun isCompactionSummary(message: ModelMessage): Boolean =
+            message.role == "user" && message.content.trimStart().startsWith("## Context Compaction Summary")
 
         /** Guarantees final history NEVER exceeds [targetChars], preserving balanced tool pairs. */
         internal fun enforceHardCharBudget(messages: List<ModelMessage>, targetChars: Int): List<ModelMessage> {
@@ -260,25 +316,32 @@ internal class PromptAssembler(
         private const val TRUNCATED_ARGS_JSON = """{"_truncated":true}"""
 
         private fun clipOversizedMessages(messages: List<ModelMessage>, targetChars: Int): List<ModelMessage> {
+            if (messages.isEmpty()) return messages
+            val lastReserve = if (messages.size > 1) minOf(estimateChars(listOf(messages.last())), targetChars / 2) else 0
             var remaining = targetChars
             return messages.mapIndexed { idx, msg ->
+                val isLast = idx == messages.lastIndex
                 val slotsLeft = (messages.size - idx).coerceAtLeast(1)
-                val share = (remaining / slotsLeft).coerceAtLeast(0)
-                val rawArgs = msg.toolArgumentsJson
-                val clippedArgs = when {
-                    rawArgs == null || rawArgs.length <= share -> rawArgs
-                    share >= TRUNCATED_ARGS_JSON.length -> TRUNCATED_ARGS_JSON
-                    else -> "{}"
-                }
-                val argsLen = clippedArgs?.length ?: 0
-                val availForText = (share - argsLen).coerceAtLeast(0)
-                val clippedContent = if (msg.content.length <= availForText) msg.content else msg.content.take(availForText)
-                val availAssist = (availForText - clippedContent.length).coerceAtLeast(0)
-                val clippedAssist = if (msg.assistantText.length <= availAssist) msg.assistantText else msg.assistantText.take(availAssist)
-                val out = msg.copy(content = clippedContent, assistantText = clippedAssist, toolArgumentsJson = clippedArgs)
-                remaining = (remaining - estimateChars(listOf(out))).coerceAtLeast(0)
-                out
+                val share = if (isLast) remaining else ((remaining - lastReserve).coerceAtLeast(0) / (slotsLeft - 1).coerceAtLeast(1))
+                val clipped = clipSingleMessage(msg, share)
+                remaining = (remaining - estimateChars(listOf(clipped))).coerceAtLeast(0)
+                clipped
             }
+        }
+
+        private fun clipSingleMessage(msg: ModelMessage, share: Int): ModelMessage {
+            val rawArgs = msg.toolArgumentsJson
+            val clippedArgs = when {
+                rawArgs == null || rawArgs.length <= share -> rawArgs
+                share >= TRUNCATED_ARGS_JSON.length -> TRUNCATED_ARGS_JSON
+                else -> "{}"
+            }
+            val argsLen = clippedArgs?.length ?: 0
+            val availForText = (share - argsLen).coerceAtLeast(0)
+            val clippedContent = if (msg.content.length <= availForText) msg.content else msg.content.take(availForText)
+            val availAssist = (availForText - clippedContent.length).coerceAtLeast(0)
+            val clippedAssist = if (msg.assistantText.length <= availAssist) msg.assistantText else msg.assistantText.take(availAssist)
+            return msg.copy(content = clippedContent, assistantText = clippedAssist, toolArgumentsJson = clippedArgs)
         }
 
         internal fun computeHeaderDigest(

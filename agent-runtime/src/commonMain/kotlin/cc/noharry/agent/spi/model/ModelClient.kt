@@ -52,6 +52,9 @@ data class ModelRequest(
     /** Explicit per-request reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). */
     @property:ExperimentalAgentRuntimeApi
     val reasoningEffort: String? = null,
+    /** Optional per-request maximum output token ceiling overriding the client/model default (e.g. compaction summaries). */
+    @property:ExperimentalAgentRuntimeApi
+    val maxOutputTokens: Int? = null,
 )
 
 /** Provider/model/variant reference. */

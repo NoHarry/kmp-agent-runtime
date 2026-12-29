@@ -2,6 +2,7 @@
 
 package cc.noharry.agent.session
 
+import cc.noharry.agent.Usage
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.model.ModelMessage
 
@@ -46,6 +47,12 @@ sealed interface CompletionDecision {
  */
 fun interface CompletionHook {
     suspend fun check(context: CompletionCheckContext): CompletionDecision
+
+    /**
+     * Optional cooperative budget-reserve hint evaluated before starting a model round when
+     * remaining wall-clock budget is known. Return null when no wrap-up nudge is needed.
+     */
+    fun evaluateBudgetHint(remainingBudgetMillis: Long, round: Int): String? = null
 }
 
 /** Bounded request passed once at turn start to a Ring-2 [ContextContributor]. */
@@ -88,8 +95,14 @@ data class CompactionResult(
     val messages: List<ModelMessage>,
     val compactedCount: Int,
     val summaryText: String? = null,
+    val mode: String = DEFAULT_MODE,
+    val summarizerUsage: Usage? = null,
 ) {
     init { require(compactedCount >= 0) { "compactedCount must not be negative." } }
+
+    companion object {
+        const val DEFAULT_MODE: String = "COMPACTED"
+    }
 }
 
 /** Pure strategy invoked when conversation history exceeds its budget, with safe kernel fallback. */

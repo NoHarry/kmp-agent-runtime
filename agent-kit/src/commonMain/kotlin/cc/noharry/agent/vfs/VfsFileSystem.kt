@@ -148,35 +148,91 @@ internal class VfsFileSystemEngine(
         val normalized = VfsPathResolver.normalize(path) ?: return VfsSearchResult.InvalidPath
         if (pattern.isEmpty() || maxMatches < 0) return VfsSearchResult.InvalidPattern
         if (maxMatches == 0) return VfsSearchResult.Matches(emptyList())
+        val state = SearchMergeState(options.filesOnly, maxMatches, maxScanBytes)
+        for (resolved in mountTable.resolveVisible(normalized.value)) {
+            val source = resolved.source() ?: continue
+            val shortCircuit = mergeMountSearch(state, resolved, source, pattern, options)
+            if (shortCircuit != null) return shortCircuit
+            if (state.stop) break
+        }
+        return state.toResult()
+    }
+
+    private class SearchMergeState(
+        val filesOnly: Boolean,
+        val maxMatches: Int,
+        val maxScanBytes: Long,
+    ) {
         val matches = linkedMapOf<String, VfsSearchMatch>()
         var foundPath = false
         var scannedBytes = 0L
-        for (resolved in mountTable.resolveVisible(normalized.value)) {
-            val source = resolved.source() ?: continue
-            val remaining = maxMatches - matches.size
-            if (remaining <= 0) break
-            val remainingScanBytes = maxScanBytes - scannedBytes
-            if (remainingScanBytes < 0) return VfsSearchResult.BudgetExceeded
-            val result = source.search(resolved.relativePath, pattern, options, remaining, remainingScanBytes)
-            when (result) {
-                is VfsSearchResult.Matches -> {
-                    foundPath = true
-                    scannedBytes += result.scannedBytes
-                    if (scannedBytes > maxScanBytes) return VfsSearchResult.BudgetExceeded
-                    result.matches.map { it.withMountTarget(resolved.mount.target) }.forEach { match ->
-                        val key = if (options.filesOnly) match.path else "${match.path}:${match.line}"
-                        if (key !in matches) matches[key] = match
-                    }
-                }
-                VfsSearchResult.NotFound -> Unit
-                else -> return result
-            }
+        var truncated = false
+        var truncationReason: String? = null
+        var stop = false
+
+        fun markTruncated(reason: String) {
+            truncated = true
+            truncationReason = truncationReason ?: reason
+            stop = true
         }
-        return if (foundPath) {
-            VfsSearchResult.Matches(matches.values.toList(), scannedBytes = scannedBytes)
+
+        fun toResult(): VfsSearchResult = if (foundPath) {
+            VfsSearchResult.Matches(matches.values.toList(), scannedBytes, truncated, truncationReason)
         } else {
             VfsSearchResult.NotFound
         }
+    }
+
+    private suspend fun mergeMountSearch(
+        state: SearchMergeState,
+        resolved: VfsResolvedMount,
+        source: VfsSource,
+        pattern: String,
+        options: VfsSearchOptions,
+    ): VfsSearchResult? {
+        val remaining = state.maxMatches - state.matches.size
+        if (remaining <= 0) { state.markTruncated("MATCH_LIMIT"); return null }
+        val remainingScan = state.maxScanBytes - state.scannedBytes
+        if (remainingScan < 0) {
+            if (!state.foundPath) return VfsSearchResult.BudgetExceeded
+            state.markTruncated("SCAN_BUDGET")
+            return null
+        }
+        return when (val result = source.search(resolved.relativePath, pattern, options, remaining, remainingScan)) {
+            is VfsSearchResult.Matches -> applyMatchesResult(state, resolved, result)
+            VfsSearchResult.BudgetExceeded -> {
+                if (state.foundPath && state.matches.isNotEmpty()) {
+                    state.markTruncated("SCAN_BUDGET"); null
+                } else VfsSearchResult.BudgetExceeded
+            }
+            VfsSearchResult.NotFound -> null
+            else -> result
+        }
+    }
+
+    private fun applyMatchesResult(
+        state: SearchMergeState,
+        resolved: VfsResolvedMount,
+        result: VfsSearchResult.Matches,
+    ): VfsSearchResult? {
+        state.foundPath = true
+        state.scannedBytes += result.scannedBytes
+        if (result.truncated) {
+            state.truncated = true
+            state.truncationReason = state.truncationReason ?: result.truncationReason ?: "SCAN_BUDGET"
+        }
+        result.matches.map { it.withMountTarget(resolved.mount.target) }.forEach { match ->
+            val key = if (state.filesOnly) match.path else "${match.path}:${match.line}"
+            if (key !in state.matches) state.matches[key] = match
+        }
+        if (state.scannedBytes > state.maxScanBytes && !state.truncated) {
+            return if (state.matches.isNotEmpty()) {
+                VfsSearchResult.Matches(state.matches.values.toList(), state.scannedBytes, truncated = true, truncationReason = "SCAN_BUDGET")
+            } else {
+                VfsSearchResult.BudgetExceeded
+            }
+        }
+        return null
     }
 
     suspend fun deleteTree(path: String): Boolean {

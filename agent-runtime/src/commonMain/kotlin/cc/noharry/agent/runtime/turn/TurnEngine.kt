@@ -348,7 +348,8 @@ internal class TurnEngine(
         return TurnExecCtx(
             queued.pin, queued.active, queued.active.handle, prefix, binding?.modelClient ?: defaultModelClient, concurrency,
             binding?.modelRef ?: queued.options.model ?: genesis?.model, binding?.reasoningEffort, dispatcher,
-            binding?.toolPolicyEvaluator, binding?.compactionStrategy, hooks, listeners, OperationReconciler(), queued.plan.baseOpSeq,
+            binding?.toolPolicyEvaluator, binding?.compactionStrategy, binding?.maxHistoryChars,
+            hooks, listeners, OperationReconciler(), queued.plan.baseOpSeq,
         )
     }
 

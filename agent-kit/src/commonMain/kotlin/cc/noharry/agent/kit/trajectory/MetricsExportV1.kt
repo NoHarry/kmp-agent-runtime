@@ -67,6 +67,7 @@ object MetricsExportV1 {
             put("prefix", encodePrefix(allRounds))
             put("latency", encodeLatency(view, allRounds, u.outputTokens))
             put("tools", encodeTools(view))
+            put("compaction", encodeCompaction(view.compaction, allRounds))
             put("subagents", encodeSubagents(view.subagents))
             put("lifecycle", encodeLifecycle(view))
             put("forensics", encodeForensics(view.forensics))
@@ -94,6 +95,9 @@ object MetricsExportV1 {
         put("modelCalls", view.turns.sumOf { it.modelRounds })
         put("compactionCalls", view.forensics.compactionCount)
         put("retryCount", view.forensics.retryCount); put("loopNotices", view.forensics.loopNoticeCount)
+        put("completionChallenges", view.forensics.completionChallengeCount)
+        put("budgetLowNotices", view.forensics.budgetLowNoticeCount)
+        put("noticeCountByKind", buildJsonObject { view.forensics.noticeCountByKind.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) } })
         put("weightedCostTau", weightedTau); put("cacheHitRate", cacheHitRate)
         put("cacheHitPct", round1(cacheHitRate * 100.0)); put("firstCallCacheHitRate", firstHitRate)
     }
@@ -137,6 +141,33 @@ object MetricsExportV1 {
             put("startupOverhead", startupOverhead)
             put("peakInputTokens", peakInput)
             put("totalTokens", totalTokens(u))
+        }
+    }
+
+    private fun encodeCompaction(c: TrajectoryCompactionSummary, rounds: List<TrajectoryRoundView>): JsonObject {
+        val firstCompIdx = rounds.indexOfFirst { it.compacted }
+        val postRounds = if (firstCompIdx >= 0 && firstCompIdx + 1 < rounds.size) {
+            rounds.subList(firstCompIdx + 1, rounds.size).filter { !it.compacted && it.usage.inputTokens > 0 }
+        } else {
+            emptyList()
+        }
+        val postInput = postRounds.sumOf { it.usage.inputTokens }
+        val postCacheRead = postRounds.sumOf { it.usage.cacheReadTokens }
+        val avgRatio = if (c.totalBeforeChars > 0L) {
+            ((c.totalAfterChars.toDouble() / c.totalBeforeChars.toDouble()) * 10_000.0).roundToLong() / 10_000.0
+        } else {
+            0.0
+        }
+        return buildJsonObject {
+            put("checkpointCount", c.checkpointCount)
+            put("modes", buildJsonObject { c.modes.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) } })
+            put("totalBeforeChars", c.totalBeforeChars)
+            put("totalAfterChars", c.totalAfterChars)
+            put("avgCompressionRatio", avgRatio)
+            put("summarizerInputTokens", c.summarizerInputTokens)
+            put("summarizerOutputTokens", c.summarizerOutputTokens)
+            put("postCompactionRounds", postRounds.size)
+            put("postCompactionCacheHitRate", ratio4(postCacheRead, postInput))
         }
     }
 
@@ -203,6 +234,7 @@ object MetricsExportV1 {
             put("pollCalls", f.pollCallCount)
             put("unpolledRunning", f.unpolledRunningCount)
             put("schemaErrors", f.schemaErrorCount)
+            put("aliasRemapped", f.aliasRemappedCalls)
             put("phantomPaths", f.phantomPathCount)
             put("redundantCd", f.redundantCdCount)
             put("byName", buildJsonObject { f.toolCountsByName.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) } })
@@ -227,10 +259,14 @@ object MetricsExportV1 {
 
     private fun encodeForensics(f: TrajectoryForensicsSummary): JsonObject = buildJsonObject {
         put("compactionCount", f.compactionCount)
+        put("completionChallenges", f.completionChallengeCount)
+        put("budgetLowNotices", f.budgetLowNoticeCount)
+        put("noticeCountByKind", buildJsonObject { f.noticeCountByKind.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) } })
         put("earlyYields", f.earlyYieldCount)
         put("pollCalls", f.pollCallCount)
         put("unpolledRunning", f.unpolledRunningCount)
         put("schemaErrors", f.schemaErrorCount)
+        put("aliasRemapped", f.aliasRemappedCalls)
         put("phantomPaths", f.phantomPathCount)
         put("redundantCd", f.redundantCdCount)
         put("errorClasses", buildJsonObject { f.errorClasses.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) } })

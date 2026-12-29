@@ -12,6 +12,7 @@ import cc.noharry.agent.session.SessionApprovalScope
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.ToolSource
+import cc.noharry.agent.spi.model.ModelMessage
 import cc.noharry.agent.spi.model.ModelRef
 import cc.noharry.agent.spi.reliability.RuntimeCompletionOutcome
 import cc.noharry.agent.store.DeliveryId
@@ -38,6 +39,7 @@ internal object EventTypes {
     const val TURN_STARTED = "v2.turn.started"
     const val STEER_RECEIVED = "v2.steer.received"
     const val MODEL_REQUEST = "v2.model.request"
+    const val COMPACTION_CHECKPOINT = "v2.compaction.checkpoint"
     const val ASSISTANT_MESSAGE = "v2.assistant.message"
     const val TOOL_STARTED = "v2.tool.started"
     const val TOOL_RESULT = "v2.tool.result"
@@ -81,17 +83,33 @@ internal sealed interface KernelEvent {
         val beforeMessages: Int? = null,
         val afterMessages: Int? = null,
         val summaryChars: Int? = null,
+        val compactionMode: String? = null,
+        val beforeChars: Int? = null,
+        val afterChars: Int? = null,
+        val promptChars: Int? = null,
+    ) : KernelEvent
+    data class CompactionCheckpoint(
+        val turnId: TurnId,
+        val round: Int,
+        val mode: String,
+        val messages: List<ModelMessage>,
+        val summaryChars: Int = 0,
+        val beforeChars: Int = 0,
+        val afterChars: Int = 0,
+        val summarizerUsage: Usage? = null,
     ) : KernelEvent
     data class AssistantMessage(val turnId: TurnId, val text: String, val phase: MessagePhase = MessagePhase.FINAL, val reasoning: String? = null, val thinkingSignature: String? = null) : KernelEvent
     data class ToolStarted(
         val turnId: TurnId, val callId: String, val tool: String, val source: ToolSource, val server: String? = null,
         val argumentsJson: String = "{}", val acting: Boolean = true, val providerId: String? = null, val operationId: String? = null,
         val requiredOnCall: Boolean = false, val assistantText: String = "", val reasoning: String? = null,
-        val thinkingSignature: String? = null, val approvedBy: ApprovalSource? = null,
+        val thinkingSignature: String? = null, val approvedBy: ApprovalSource? = null, val aliasRemapped: Int = 0,
+        val responseGroupId: String? = null,
     ) : KernelEvent
     data class ToolResult(
         val turnId: TurnId, val callId: String, val tool: String, val output: String, val status: ItemStatus = ItemStatus.COMPLETED,
         val errorCode: String? = null, val commitStatus: String? = null, val providerId: String? = null, val operationId: String? = null,
+        val modelOutput: String? = null,
     ) : KernelEvent
     data class ApprovalAsked(
         val turnId: TurnId, val approvalId: String, val callId: String, val tool: String, val argumentsJson: String,
@@ -179,6 +197,7 @@ internal object SessionEventCodec {
             e.answering?.let { put("answering", it) }; e.shown?.let { put("shown", it) }
         }.toString()
         is KernelEvent.ModelRequestRecorded -> EventTypes.MODEL_REQUEST to encodeModelRequest(e).toString()
+        is KernelEvent.CompactionCheckpoint -> EventTypes.COMPACTION_CHECKPOINT to CompactionCheckpointCodec.encode(e).toString()
         is KernelEvent.AssistantMessage -> EventTypes.ASSISTANT_MESSAGE to buildJsonObject {
             put("turnId", e.turnId.value); put("text", e.text); put("phase", e.phase.name)
             e.reasoning?.let { put("reasoning", it) }; e.thinkingSignature?.let { put("thinkingSignature", it) }
@@ -188,6 +207,7 @@ internal object SessionEventCodec {
             put("turnId", e.turnId.value); put("callId", e.callId); put("tool", e.tool); put("output", e.output)
             put("status", e.status.name); e.errorCode?.let { put("errorCode", it) }; e.commitStatus?.let { put("commitStatus", it) }
             e.providerId?.let { put("providerId", it) }; e.operationId?.let { put("operationId", it) }
+            e.modelOutput?.let { put("modelOutput", it) }
         }.toString()
         is KernelEvent.ApprovalAsked -> EventTypes.APPROVAL_ASKED to encodeApprovalAsked(e).toString()
         is KernelEvent.ApprovalDecided -> EventTypes.APPROVAL_DECIDED to buildJsonObject {
@@ -253,6 +273,10 @@ internal object SessionEventCodec {
         if (e.compacted) put("compacted", true)
         e.beforeMessages?.let { put("beforeMessages", it) }; e.afterMessages?.let { put("afterMessages", it) }
         e.summaryChars?.let { put("summaryChars", it) }
+        e.compactionMode?.let { put("compactionMode", it) }
+        e.beforeChars?.let { put("beforeChars", it) }
+        e.afterChars?.let { put("afterChars", it) }
+        e.promptChars?.let { put("promptChars", it) }
     }
 
     private fun encodeToolStarted(e: KernelEvent.ToolStarted) = buildJsonObject {
@@ -262,6 +286,8 @@ internal object SessionEventCodec {
         put("requiredOnCall", e.requiredOnCall); put("assistantText", e.assistantText)
         e.reasoning?.let { put("reasoning", it) }; e.thinkingSignature?.let { put("thinkingSignature", it) }
         e.approvedBy?.let { put("approvedBy", it.name) }
+        if (e.aliasRemapped > 0) put("aliasRemapped", e.aliasRemapped)
+        e.responseGroupId?.let { put("responseGroupId", it) }
     }
 
     private fun encodeApprovalAsked(e: KernelEvent.ApprovalAsked) = buildJsonObject {
@@ -294,14 +320,21 @@ internal object SessionEventCodec {
             TurnId(o.reqStr("turnId")), o.int("round") ?: 0, o.str("modelId"), o.str("providerId"),
             o.str("headerDigest"), o.bool("compacted") ?: false, o.int("beforeMessages"),
             o.int("afterMessages"), o.int("summaryChars"),
+            o.str("compactionMode"), o.int("beforeChars"), o.int("afterChars"), o.int("promptChars"),
         )
+        EventTypes.COMPACTION_CHECKPOINT -> CompactionCheckpointCodec.decode(o)
         EventTypes.ASSISTANT_MESSAGE -> KernelEvent.AssistantMessage(TurnId(o.reqStr("turnId")), o.reqStr("text"), MessagePhase.valueOf(o.str("phase") ?: "FINAL"), o.str("reasoning"), o.str("thinkingSignature"))
         EventTypes.TOOL_STARTED -> KernelEvent.ToolStarted(
             TurnId(o.reqStr("turnId")), o.reqStr("callId"), o.reqStr("tool"), ToolSource.valueOf(o.reqStr("source")),
             o.str("server"), o.str("argumentsJson") ?: "{}", o.bool("acting") ?: true, o.str("providerId"), o.str("operationId"),
-            o.bool("requiredOnCall") ?: false, o.str("assistantText") ?: "", o.str("reasoning"), o.str("thinkingSignature"), o.str("approvedBy")?.let(ApprovalSource::valueOf),
+            o.bool("requiredOnCall") ?: false, o.str("assistantText") ?: "", o.str("reasoning"), o.str("thinkingSignature"),
+            o.str("approvedBy")?.let(ApprovalSource::valueOf), o.int("aliasRemapped") ?: 0, o.str("responseGroupId"),
         )
-        EventTypes.TOOL_RESULT -> KernelEvent.ToolResult(TurnId(o.reqStr("turnId")), o.reqStr("callId"), o.reqStr("tool"), o.reqStr("output"), ItemStatus.valueOf(o.str("status") ?: "COMPLETED"), o.str("errorCode"), o.str("commitStatus"), o.str("providerId"), o.str("operationId"))
+        EventTypes.TOOL_RESULT -> KernelEvent.ToolResult(
+            TurnId(o.reqStr("turnId")), o.reqStr("callId"), o.reqStr("tool"), o.reqStr("output"),
+            ItemStatus.valueOf(o.str("status") ?: "COMPLETED"), o.str("errorCode"), o.str("commitStatus"),
+            o.str("providerId"), o.str("operationId"), o.str("modelOutput"),
+        )
         EventTypes.APPROVAL_ASKED -> KernelEvent.ApprovalAsked(
             TurnId(o.reqStr("turnId")), o.reqStr("approvalId"), o.reqStr("callId"), o.reqStr("tool"), o.reqStr("argumentsJson"),
             o.reqStr("domain"), o.reqStr("reason"), o.reqStr("invocationDigest"), o.bool("alwaysAsk") ?: false, o.long("expiresAt"),

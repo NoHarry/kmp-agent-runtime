@@ -114,12 +114,7 @@ private fun openAiCompatibleProfile(model: String): ProviderProfile {
 }
 
 @OptIn(InternalAgentRuntimeApi::class)
-private fun List<String>.defaultOpenAiVariant(model: String): String? =
-    when {
-        // Prefer thinking off by default for lower latency; hosts can switch to low/high/max.
-        isDeepSeekModel(model) && "none" in this -> "none"
-        else -> null
-    }
+private fun List<String>.defaultOpenAiVariant(model: String): String? = null
 
 @OptIn(InternalAgentRuntimeApi::class)
 private fun anthropicProfile(model: String): ProviderProfile {
@@ -132,10 +127,7 @@ private fun anthropicProfile(model: String): ProviderProfile {
     }
     return ProviderProfile(
         variants = ids.toVariants(),
-        defaultVariant = when {
-            isDeepSeekModel(model) && "none" in ids -> "none"
-            else -> null
-        },
+        defaultVariant = null,
     )
 }
 

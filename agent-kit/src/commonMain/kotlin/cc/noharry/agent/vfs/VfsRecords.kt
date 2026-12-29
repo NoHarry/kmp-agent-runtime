@@ -128,6 +128,8 @@ sealed interface VfsSearchResult {
     data class Matches(
         val matches: List<VfsSearchMatch>,
         val scannedBytes: Long = 0,
+        val truncated: Boolean = false,
+        val truncationReason: String? = null,
     ) : VfsSearchResult
     data class Error(
         val code: String,
@@ -188,7 +190,15 @@ interface VfsSource {
                 (matcher == null || matcher.matches(m.preview))
         }
         val finalMatches = if (options.filesOnly) filtered.distinctBy { it.path } else filtered
-        return VfsSearchResult.Matches(finalMatches.take(maxMatches), scannedBytes = raw.scannedBytes)
+        val hitLimit = finalMatches.size > maxMatches
+        val truncated = raw.truncated || hitLimit
+        val reason = raw.truncationReason ?: if (hitLimit) "MATCH_LIMIT" else null
+        return VfsSearchResult.Matches(
+            matches = finalMatches.take(maxMatches),
+            scannedBytes = raw.scannedBytes,
+            truncated = truncated,
+            truncationReason = reason,
+        )
     }
 
     suspend fun deleteTree(relativePath: String): Boolean = false

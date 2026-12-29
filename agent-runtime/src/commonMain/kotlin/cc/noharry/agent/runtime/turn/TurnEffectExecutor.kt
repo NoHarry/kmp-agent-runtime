@@ -83,16 +83,19 @@ internal class TurnEffectExecutor(
         if (remaining != null && remaining <= 0L) {
             return TurnCommand.BudgetExceeded(RuntimeErrorCode.MODEL_LOOP_TIMEOUT.wireCode, "Turn wall-clock budget expired before round $round.")
         }
-        val projected = directory.project(state.sessionId)
-        val rawHistory = projected.modelHistory
-        val workingHistory = exec.compactedPrefix?.let { pinned ->
-            if (rawHistory.size >= exec.compactionWatermarkRawCount) {
-                pinned + rawHistory.subList(exec.compactionWatermarkRawCount, rawHistory.size)
-            } else {
-                rawHistory
-            }
-        } ?: rawHistory
-        val aggressiveBudget = if (forceAggressiveCompaction) (promptAssembler.maxHistoryChars / 2).coerceAtLeast(1) else null
+        val initialProjected = directory.project(state.sessionId)
+        val emittedBudgetNotice = maybeEmitBudgetReserveNotice(
+            state,
+            round,
+            remaining,
+            initialProjected.modelHistory.lastOrNull()?.role,
+            exec,
+        )
+        val projected = if (emittedBudgetNotice) directory.project(state.sessionId) else initialProjected
+        val workingHistory = projected.modelHistory
+        val baseBudget = exec.maxHistoryCharsOverride ?: promptAssembler.maxHistoryChars
+        val calibratedBudget = calibrateCharBudget(baseBudget, projected.lastObservedInputTokens, projected.lastObservedPromptChars)
+        val roundBudget = if (forceAggressiveCompaction) (calibratedBudget / 2).coerceAtLeast(1) else calibratedBudget
         val assembled = promptAssembler.assembleDetailed(
             sessionId = state.sessionId, turnId = state.turnId, prefix = exec.prefix,
             // Challenge hints are persisted chronologically via NoticeRecorded.modelPromptHint
@@ -100,12 +103,8 @@ internal class TurnEffectExecutor(
             history = workingHistory, challengeHints = emptyList(),
             tools = exec.toolDispatcher.modelTools(), modelRef = exec.modelRef,
             reasoningEffort = exec.reasoningEffort, compactionOverride = exec.compactionStrategy,
-            budgetOverrideChars = aggressiveBudget, forceCompact = forceAggressiveCompaction,
+            budgetOverrideChars = roundBudget, forceCompact = forceAggressiveCompaction,
         )
-        if (assembled.compacted) {
-            exec.compactionWatermarkRawCount = rawHistory.size
-            exec.compactedPrefix = assembled.compactedHistory
-        }
         recordModelRequest(state, round, assembled, exec)
         val roundStartMs = coordinator.nowMillis()
         val attemptId = if (forceAggressiveCompaction) "${state.turnId.value}:r$round:compact" else "${state.turnId.value}:r$round"
@@ -116,8 +115,33 @@ internal class TurnEffectExecutor(
         return collectModelAttempt(state, assembled.request, bridge, roundStartMs, exec)
     }
 
+    private fun calibrateCharBudget(baseBudget: Int, lastInputTokens: Int?, lastPromptChars: Int?): Int {
+        if (lastInputTokens == null || lastPromptChars == null) return baseBudget
+        if (lastPromptChars < 6_000 || lastInputTokens < 2_000) return baseBudget
+        val charsPerToken = lastPromptChars.toDouble() / lastInputTokens.toDouble()
+        if (charsPerToken >= 2.6 || charsPerToken < 0.6) return baseBudget
+        val scale = (charsPerToken / 3.5).coerceIn(0.45, 1.0)
+        return (baseBudget * scale).toInt().coerceAtLeast(1)
+    }
+
     private suspend fun recordModelRequest(state: TurnState, round: Int, assembled: AssembledPrompt, exec: TurnExecCtx) {
+        val totalPromptChars = PromptAssembler.estimateChars(assembled.request.messages) +
+            PromptAssembler.estimateToolChars(assembled.request.tools)
         val reqEvents = buildList<KernelEvent> {
+            if (assembled.compacted) {
+                add(
+                    KernelEvent.CompactionCheckpoint(
+                        turnId = state.turnId,
+                        round = round,
+                        mode = assembled.compactionMode ?: "COMPACTED",
+                        messages = assembled.compactedHistory,
+                        summaryChars = assembled.summaryChars,
+                        beforeChars = assembled.beforeChars,
+                        afterChars = assembled.afterChars,
+                        summarizerUsage = assembled.summarizerUsage,
+                    ),
+                )
+            }
             add(
                 KernelEvent.ModelRequestRecorded(
                     turnId = state.turnId, round = round,
@@ -125,18 +149,47 @@ internal class TurnEffectExecutor(
                     headerDigest = assembled.headerDigest, compacted = assembled.compacted,
                     beforeMessages = assembled.beforeMessages, afterMessages = assembled.afterMessages,
                     summaryChars = assembled.summaryChars,
+                    compactionMode = assembled.compactionMode,
+                    beforeChars = assembled.beforeChars,
+                    afterChars = assembled.afterChars,
+                    promptChars = totalPromptChars,
                 ),
             )
             if (assembled.compacted) {
                 add(
                     KernelEvent.NoticeRecorded(
                         state.turnId, NoticeKind.COMPACTION,
-                        "Compacted history ${assembled.beforeMessages} -> ${assembled.afterMessages} messages (summaryChars=${assembled.summaryChars}).",
+                        "Compacted history ${assembled.beforeMessages} -> ${assembled.afterMessages} messages " +
+                            "(mode=${assembled.compactionMode ?: "COMPACTED"}, chars=${assembled.beforeChars}->${assembled.afterChars}, summaryChars=${assembled.summaryChars}).",
                     ),
                 )
             }
         }
         commitEvents(state, reqEvents, DurabilityMode.NO_SYNC, exec)
+    }
+
+    private suspend fun maybeEmitBudgetReserveNotice(
+        state: TurnState,
+        round: Int,
+        remainingMillis: Long?,
+        lastHistoryRole: String?,
+        exec: TurnExecCtx,
+    ): Boolean {
+        if (round <= 0 || lastHistoryRole == "user" || remainingMillis == null || remainingMillis <= 0L || exec.budgetReserveNoticeSent || exec.completionHooks.isEmpty()) {
+            return false
+        }
+        val hint = exec.completionHooks.firstNotNullOfOrNull { hook ->
+            runCatching { hook.evaluateBudgetHint(remainingMillis, round) }.getOrNull()?.takeIf(String::isNotBlank)
+        } ?: return false
+        exec.budgetReserveNoticeSent = true
+        val notice = KernelEvent.NoticeRecorded(
+            turnId = state.turnId,
+            kind = NoticeKind.BUDGET_LOW,
+            message = "Turn entered cooperative wrap-up reserve window (${remainingMillis / 1000L}s remaining).",
+            modelPromptHint = hint,
+        )
+        commitEvents(state, listOf(notice), DurabilityMode.NO_SYNC, exec)
+        return true
     }
 
     private suspend fun collectModelAttempt(
@@ -311,7 +364,7 @@ internal class TurnEffectExecutor(
             server = tool.provider.providerId, argumentsJson = ready.canonicalArgs, acting = tool.isActing,
             providerId = tool.provider.providerId, operationId = ready.operationId, requiredOnCall = tool.isRequiredOnCall,
             assistantText = call.assistantText, reasoning = call.reasoning, thinkingSignature = call.thinkingSignature,
-            approvedBy = ready.approvedBy,
+            approvedBy = ready.approvedBy, aliasRemapped = ready.aliasRemappedCount, responseGroupId = call.responseGroupId,
         )
         val seq = commitEvents(state, listOf(startEv), if (tool.requiresDurabilityBarrier) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC, exec)
         val startedItem = SessionItem.ToolCall(
@@ -357,6 +410,7 @@ internal class TurnEffectExecutor(
                     providerId = tool.provider.providerId, operationId = ready.operationId,
                     proposeTurnCompletion = outcome.proposeTurnCompletion,
                     proposedCompletionText = outcome.proposedCompletionText,
+                    modelOutput = outcome.modelOutput,
                 ),
                 postCommitEvent = TurnEvent.ItemCompleted(doneItem),
             )
@@ -378,7 +432,7 @@ internal class TurnEffectExecutor(
         }
         val resultEvent = KernelEvent.ToolResult(
             state.turnId, call.callId, tool.exposedName, outcome.output, outcome.status,
-            outcome.errorCode, outcome.commitStatus?.name, tool.provider.providerId, ready.operationId,
+            outcome.errorCode, outcome.commitStatus?.name, tool.provider.providerId, ready.operationId, outcome.modelOutput,
         )
         commitEvents(state, listOf(resultEvent), DurabilityMode.NO_SYNC, exec)
         val doneItem = startedItem.copy(output = coordinator.redactor.redactHostView(outcome.output), status = outcome.status)

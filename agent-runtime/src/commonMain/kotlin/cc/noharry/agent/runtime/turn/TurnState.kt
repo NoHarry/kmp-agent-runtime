@@ -43,6 +43,7 @@ internal data class PendingToolCall(
     val assistantText: String = "",
     val reasoning: String? = null,
     val thinkingSignature: String? = null,
+    val responseGroupId: String? = null,
 )
 
 /** One approval request frozen cryptographically before pausing the turn. */
@@ -130,6 +131,7 @@ internal sealed interface TurnCommand {
         val synthesizedStart: PendingToolCall? = null,
         val proposeTurnCompletion: Boolean = false,
         val proposedCompletionText: String? = null,
+        val modelOutput: String? = null,
     ) : TurnCommand
     data class ToolBatchCompleted(
         val results: List<ToolCompleted>,

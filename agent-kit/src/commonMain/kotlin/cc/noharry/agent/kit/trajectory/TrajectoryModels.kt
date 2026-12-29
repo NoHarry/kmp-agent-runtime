@@ -57,6 +57,17 @@ data class TrajectoryForensicFinding(
     val detail: String,
 )
 
+/** Aggregated compaction efficiency telemetry projected from durable `v2.compaction.checkpoint` events. */
+@ExperimentalAgentRuntimeApi
+data class TrajectoryCompactionSummary(
+    val checkpointCount: Int = 0,
+    val modes: Map<String, Int> = emptyMap(),
+    val totalBeforeChars: Long = 0L,
+    val totalAfterChars: Long = 0L,
+    val summarizerInputTokens: Int = 0,
+    val summarizerOutputTokens: Int = 0,
+)
+
 /** Aggregated subagent telemetry projected from parent stream spawn/settlement events. */
 @ExperimentalAgentRuntimeApi
 data class TrajectorySubagentSummary(
@@ -85,6 +96,10 @@ data class TrajectoryForensicsSummary(
     val toolCountsByName: Map<String, Int> = emptyMap(),
     val errorClasses: Map<String, Int> = emptyMap(),
     val findings: List<TrajectoryForensicFinding> = emptyList(),
+    val noticeCountByKind: Map<String, Int> = emptyMap(),
+    val completionChallengeCount: Int = 0,
+    val budgetLowNoticeCount: Int = 0,
+    val aliasRemappedCalls: Int = 0,
 )
 
 /** Projected view of one durable turn on a session stream. */
@@ -128,6 +143,7 @@ data class TrajectorySessionView(
     val modelId: String? = null,
     val modelProvider: String? = null,
     val subagents: TrajectorySubagentSummary = TrajectorySubagentSummary(),
+    val compaction: TrajectoryCompactionSummary = TrajectoryCompactionSummary(),
     val forensics: TrajectoryForensicsSummary = TrajectoryForensicsSummary(),
     val toolUnionMillis: Long = 0L,
 )

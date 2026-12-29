@@ -123,9 +123,10 @@ class GoogleGenerativeAiModelClient(
         val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
         @OptIn(InternalAgentRuntimeApi::class)
         val thinkingBudget = request.modelRef.providerOptions("google", model, effectiveEffort).thinkingBudgetTokens
-        if (maxOutputTokens != null || thinkingBudget != null) {
+        val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
+        if (effectiveMaxOut != null || thinkingBudget != null) {
             putJsonObject("generationConfig") {
-                maxOutputTokens?.let { put("maxOutputTokens", it) }
+                effectiveMaxOut?.let { put("maxOutputTokens", it) }
                 thinkingBudget?.let { budget ->
                     putJsonObject("thinkingConfig") { put("thinkingBudget", budget) }
                 }

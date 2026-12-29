@@ -29,25 +29,45 @@ fun interface RemoteCompactionProvider {
 @ExperimentalAgentRuntimeApi
 data class TieredCompactionConfig(
     val microPruneOutputChars: Int = 2_000,
-    val microPruneHeadChars: Int = 320,
+    val microPruneHeadChars: Int = 240,
+    val microPruneTailChars: Int = 160,
     val maxRetainedImages: Int = 3,
-    val retainedTailGroups: Int = 3,
-    val maxSummaryUtf8Bytes: Int = 10_240,
+    val retainedTailGroups: Int = 4,
+    val maxSummaryUtf8Bytes: Int = 16_384,
     val previewChars: Int = 400,
     val imageCharEstimate: Int = 1_200,
     val preferRemoteWhenAvailable: Boolean = false,
+    val layer1TargetRatio: Double = 0.90,
+    val microPruneMinReductionRatio: Double = 0.35,
+    val targetBudgetRatio: Double = 0.65,
+    val enableLlmSummary: Boolean = true,
+    val llmSummaryTimeoutMillis: Long = 60_000L,
+    val llmMaxInputChars: Int = 64_000,
+    val maxConsecutiveLlmFailures: Int = 3,
 ) {
     init {
         require(microPruneOutputChars > 0) { "microPruneOutputChars must be positive." }
         require(microPruneHeadChars >= 0) { "microPruneHeadChars must not be negative." }
+        require(microPruneTailChars >= 0) { "microPruneTailChars must not be negative." }
         require(maxRetainedImages >= 0) { "maxRetainedImages must not be negative." }
         require(retainedTailGroups >= 1) { "retainedTailGroups must be >= 1." }
         require(maxSummaryUtf8Bytes >= 256) { "maxSummaryUtf8Bytes must be >= 256." }
+        require(layer1TargetRatio in 0.2..1.0) { "layer1TargetRatio must be in 0.2..1.0." }
+        require(microPruneMinReductionRatio in 0.0..0.9) { "microPruneMinReductionRatio must be in 0.0..0.9." }
+        require(targetBudgetRatio in 0.2..1.0) { "targetBudgetRatio must be in 0.2..1.0." }
+        require(llmSummaryTimeoutMillis > 0L) { "llmSummaryTimeoutMillis must be positive." }
+        require(llmMaxInputChars >= 2_000) { "llmMaxInputChars must be >= 2000." }
+        require(maxConsecutiveLlmFailures >= 1) { "maxConsecutiveLlmFailures must be >= 1." }
     }
 }
 
 /** Pure-KMP protocol-grouping, UTF-8/surrogate safety, and structured V2 summary helpers. */
 internal object CompactionSupport {
+    const val COMPACTION_SUMMARY_HEADER: String = "## Context Compaction Summary"
+
+    fun isCompactionSummaryMessage(msg: ModelMessage): Boolean =
+        msg.role == "user" && msg.toolCallId == null && msg.content.trimStart().startsWith(COMPACTION_SUMMARY_HEADER)
+
     /** Groups messages into atomic units so assistant tool calls and their matching tool results never split. */
     fun groupProtocolUnits(messages: List<ModelMessage>): List<List<ModelMessage>> {
         val groups = mutableListOf<List<ModelMessage>>()
@@ -94,6 +114,7 @@ internal object CompactionSupport {
     fun estimateMessageChars(msg: ModelMessage, imageCharEstimate: Int): Int =
         msg.content.length +
             (msg.toolArgumentsJson?.length ?: 0) +
+            (msg.assistantText.length) +
             (msg.reasoningContent?.length ?: 0) +
             (msg.images.size * imageCharEstimate)
 
@@ -106,6 +127,47 @@ internal object CompactionSupport {
         var end = maxChars
         if (end > 0 && text[end - 1].isHighSurrogate()) end -= 1
         return text.substring(0, end)
+    }
+
+    fun takeSurrogateSafeSuffix(text: String, maxChars: Int): String {
+        if (maxChars <= 0 || text.isEmpty()) return ""
+        if (text.length <= maxChars) return text
+        var start = text.length - maxChars
+        if (start < text.length && text[start].isLowSurrogate()) start += 1
+        return text.substring(start)
+    }
+
+    /** Preserves both opening context and closing facts/conclusions when clipping long text. */
+    fun takeHeadTailWindow(text: String, maxChars: Int): String {
+        if (maxChars <= 0 || text.isEmpty()) return ""
+        if (text.length <= maxChars) return text
+        val marker = "\n[... ${text.length} chars total, middle omitted ...]\n"
+        if (maxChars <= marker.length + 32) return takeSurrogateSafePrefix(text, maxChars)
+        val avail = maxChars - marker.length
+        val headChars = (avail * 45) / 100
+        val tailChars = avail - headChars
+        val head = takeSurrogateSafePrefix(text, headChars).trimEnd()
+        val tail = takeSurrogateSafeSuffix(text, tailChars).trimStart()
+        return "$head$marker$tail"
+    }
+
+    /** Bounds oversized retained tail messages so they never evict the compaction checkpoint summary. */
+    fun clipOversizedTail(messages: List<ModelMessage>, maxTailChars: Int, imageCharEstimate: Int): List<ModelMessage> {
+        if (messages.isEmpty() || estimateTotalChars(messages, imageCharEstimate) <= maxTailChars) return messages
+        var remaining = maxTailChars.coerceAtLeast(128)
+        return messages.mapIndexed { idx, msg ->
+            val slotsLeft = (messages.size - idx).coerceAtLeast(1)
+            val share = (remaining / slotsLeft).coerceAtLeast(64)
+            val fixedOverhead = (msg.toolArgumentsJson?.length ?: 0) + (msg.images.size * imageCharEstimate)
+            val textBudget = (share - fixedOverhead).coerceAtLeast(48)
+            val clipped = if (msg.content.length > textBudget) {
+                msg.copy(content = takeHeadTailWindow(msg.content, textBudget))
+            } else {
+                msg
+            }
+            remaining = (remaining - estimateMessageChars(clipped, imageCharEstimate)).coerceAtLeast(0)
+            clipped
+        }
     }
 
     /** Truncates [text] so its UTF-8 encoding is at most [maxBytes] without splitting surrogate pairs. */
@@ -121,7 +183,7 @@ internal object CompactionSupport {
             val step = if (isPair) 2 else 1
             val cpBytes = when {
                 isPair -> 4
-                ch.isSurrogate() -> 3 // lone surrogate replaced by U+FFFD in UTF-8
+                ch.isSurrogate() -> 3
                 ch.code <= 0x7F -> 1
                 ch.code <= 0x7FF -> 2
                 else -> 3
@@ -140,6 +202,33 @@ internal object CompactionSupport {
         return out.toString()
     }
 
+    /** Renders LLM-generated semantic summary wrapped with authoritative deterministic evidence & board sections. */
+    fun renderLlmBackedSummary(
+        llmBody: String,
+        evidence: ExecutionEvidenceSnapshot?,
+        board: BoardSnapshot?,
+        maxUtf8Bytes: Int,
+    ): String {
+        val header = "$COMPACTION_SUMMARY_HEADER (V2)\n"
+        val authoritative = buildString {
+            evidence?.renderPromptSummary()?.takeIf { it.isNotBlank() }?.let {
+                appendLine()
+                appendLine("### Authoritative Execution Evidence")
+                appendLine(it)
+            }
+            board?.renderPromptSummary()?.takeIf { it.isNotBlank() }?.let {
+                appendLine()
+                appendLine("### Shared Task Board & Mailbox")
+                appendLine(it)
+            }
+        }
+        val fixedBytes = header.encodeToByteArray().size + authoritative.encodeToByteArray().size + 16
+        val proseBudget = (maxUtf8Bytes - fixedBytes).coerceAtLeast(128)
+        val cleanBody = llmBody.trim().removePrefix("$COMPACTION_SUMMARY_HEADER (V2)").removePrefix(COMPACTION_SUMMARY_HEADER).trim()
+        val boundedProse = takeUtf8BytesSurrogateSafe(cleanBody, proseBudget)
+        return takeUtf8BytesSurrogateSafe((header + boundedProse + authoritative).trim(), maxUtf8Bytes)
+    }
+
     /** Builds a deterministic structured V2 checkpoint preserving evidence & board state outside prose. */
     fun renderStructuredSummary(
         objective: ModelMessage?,
@@ -152,7 +241,7 @@ internal object CompactionSupport {
         val fixedSections = renderFixedSections(objective, evidence, board)
         val remainingBytes = (maxUtf8Bytes - fixedSections.encodeToByteArray().size - 64).coerceAtLeast(0)
         val proseBlock = if (remainingBytes > 64 && compactedMessages.isNotEmpty()) {
-            takeUtf8BytesSurrogateSafe(renderProseHighlights(compactedMessages, previewChars), remainingBytes)
+            takeUtf8BytesSurrogateSafe(renderProseHighlights(compactedMessages, previewChars, remainingBytes), remainingBytes)
         } else {
             ""
         }
@@ -164,10 +253,10 @@ internal object CompactionSupport {
         evidence: ExecutionEvidenceSnapshot?,
         board: BoardSnapshot?,
     ): String = buildString {
-        appendLine("## Context Compaction Summary (V2)")
+        appendLine("$COMPACTION_SUMMARY_HEADER (V2)")
         objective?.content?.trim()?.takeIf { it.isNotEmpty() }?.let {
             appendLine("### Original Objective (Pinned)")
-            appendLine(takeSurrogateSafePrefix(it.replace('\n', ' '), 600))
+            appendLine(takeHeadTailWindow(it.replace('\n', ' '), 600))
             appendLine()
         }
         evidence?.renderPromptSummary()?.takeIf { it.isNotBlank() }?.let {
@@ -182,12 +271,16 @@ internal object CompactionSupport {
         }
     }
 
-    private fun renderProseHighlights(compactedMessages: List<ModelMessage>, previewChars: Int): String = buildString {
+    private fun renderProseHighlights(compactedMessages: List<ModelMessage>, previewChars: Int, maxBytes: Int): String = buildString {
+        val recent = compactedMessages.takeLast(16)
         appendLine("### Compacted Turn Highlights (${compactedMessages.size} messages)")
-        for (msg in compactedMessages.takeLast(16)) {
+        val headerBytes = length
+        val perMsgCap = (((maxBytes - headerBytes).coerceAtLeast(96) / recent.size.coerceAtLeast(1)) - 16).coerceAtLeast(64)
+        val effectivePreview = minOf(previewChars, perMsgCap)
+        for (msg in recent) {
             val label = msg.toolName?.takeIf { it.isNotBlank() }?.let { "${msg.role}[$it]" } ?: msg.role
-            val preview = msg.content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
-                .joinToString(" ").let { takeSurrogateSafePrefix(it, previewChars) }
+            val normalized = msg.content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+            val preview = takeHeadTailWindow(normalized, effectivePreview)
             if (preview.isNotEmpty()) appendLine("- $label: $preview")
         }
     }

@@ -23,6 +23,7 @@ internal data class SafSearchScan(
     val scannedBytes: Long,
     val budgetExceeded: Boolean,
     val binary: Boolean,
+    val matchLimitReached: Boolean = false,
 )
 
 internal fun readSafWindow(
@@ -155,6 +156,7 @@ private class SafLineScanner(
     private val matches = mutableListOf<VfsSearchMatch>()
     private val lineBuffer = ByteArrayOutputStream()
     private var lineNumber = 1
+    private var matchLimitReached = false
 
     val hasEnoughMatches: Boolean
         get() = matches.size >= maxMatches
@@ -165,7 +167,7 @@ private class SafLineScanner(
             if ((byte.toInt() and BYTE_MASK) == LF_BYTE) {
                 emitLine()
                 lineNumber += 1
-            } else if (matches.size < maxMatches) {
+            } else if (!matchLimitReached) {
                 lineBuffer.write(byte.toInt())
             }
         }
@@ -176,13 +178,17 @@ private class SafLineScanner(
     }
 
     fun result(scannedBytes: Long, budgetExceeded: Boolean): SafSearchScan =
-        SafSearchScan(matches.toList(), scannedBytes, budgetExceeded, binary = false)
+        SafSearchScan(matches.toList(), scannedBytes, budgetExceeded, binary = false, matchLimitReached = matchLimitReached)
 
     private fun emitLine() {
         val line = lineBuffer.toByteArray().stripTrailingCr().toString(Charsets.UTF_8)
         lineBuffer.reset()
-        if (matches.size < maxMatches && line.contains(pattern, ignoreCase = true)) {
-            matches += VfsSearchMatch(path = path, line = lineNumber, preview = line)
+        if (line.contains(pattern, ignoreCase = true)) {
+            if (matches.size < maxMatches) {
+                matches += VfsSearchMatch(path = path, line = lineNumber, preview = line)
+            } else {
+                matchLimitReached = true
+            }
         }
     }
 }

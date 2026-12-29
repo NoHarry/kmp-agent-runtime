@@ -60,6 +60,8 @@ internal data class ProjectedSession(
     val openToolCalls: Map<String, OpenToolCallState>,
     val openApprovals: Map<String, OpenApprovalState>,
     val undeliveredReportKeys: Set<String>,
+    val lastObservedInputTokens: Int? = null,
+    val lastObservedPromptChars: Int? = null,
 ) {
     fun toSnapshot(): SessionSnapshot = SessionSnapshot(
         summary = summary,
@@ -137,6 +139,8 @@ internal object SessionProjector {
             modelHistory = acc.history.toList(), totalUsage = acc.totalUsage(),
             openToolCalls = acc.openTools.toMap(), openApprovals = acc.openApprovals.toMap(),
             undeliveredReportKeys = acc.undeliveredReports.toSet(),
+            lastObservedInputTokens = acc.lastObservedInputTokens,
+            lastObservedPromptChars = acc.lastObservedPromptChars,
         )
     }
 
@@ -158,6 +162,11 @@ internal object SessionProjector {
         val usageByTurn = linkedMapOf<TurnId, Usage>()
         val terminalUsageTurns = hashSetOf<TurnId>()
         val undeliveredReports = linkedSetOf<String>()
+        var lastObservedInputTokens: Int? = null
+        var lastObservedPromptChars: Int? = null
+        var activeResponseGroupId: String? = null
+        var activeResponseGroupAssistantEnd: Int = -1
+        val activeResponseGroupCallIds = linkedSetOf<String>()
 
         fun totalUsage(): Usage = usageByTurn.values.fold(Usage()) { acc, u ->
             Usage(
@@ -202,7 +211,11 @@ internal object SessionProjector {
                 acc.genesisInstructions = e.instructions
                 acc.genesisModel = e.model
             }
-            is KernelEvent.SessionForked, is KernelEvent.ModelRequestRecorded,
+            is KernelEvent.CompactionCheckpoint -> foldCompactionCheckpoint(acc, e, redactor)
+            is KernelEvent.ModelRequestRecorded -> {
+                e.promptChars?.takeIf { it > 0 }?.let { acc.lastObservedPromptChars = it }
+            }
+            is KernelEvent.SessionForked,
             is KernelEvent.SubagentSpawned, is KernelEvent.SubagentDeliveryClaimed,
             is KernelEvent.Extension, is KernelEvent.Unknown,
             -> Unit
@@ -215,6 +228,7 @@ internal object SessionProjector {
                 acc.activeTurnId = e.turnId; acc.openSpanId = e.spanId
                 val shown = e.shown?.let(redactor::redactHostView)
                 acc.items += SessionItem.UserMessage(id, e.turnId, listOf(InputPart.Text(redactor.redactHostView(e.inputText))), shown = shown)
+                clearActiveResponseGroup(acc)
                 acc.history += ModelMessage(role = "user", content = redactor.redactModelPayload(e.inputText))
             }
             is KernelEvent.SteerReceived -> {
@@ -228,6 +242,7 @@ internal object SessionProjector {
                     acc.items += SessionItem.Reasoning(ItemId("${stored.seq}.r"), e.turnId, redactor.redactHostView(r), ItemStatus.COMPLETED)
                 }
                 acc.items += SessionItem.AgentMessage(id, e.turnId, redactor.redactHostView(e.text), e.phase, ItemStatus.COMPLETED)
+                clearActiveResponseGroup(acc)
                 acc.history += ModelMessage(role = "assistant", content = redactor.redactModelPayload(e.text), thinkingSignature = e.thinkingSignature, reasoningContent = e.reasoning?.let(redactor::redactModelPayload))
             }
             else -> Unit
@@ -243,11 +258,22 @@ internal object SessionProjector {
         acc.toolItemIndex[e.callId] = acc.items.size
         acc.items += item
         acc.openTools[e.callId] = OpenToolCallState(stored.seq, e.turnId, e.callId, e.tool, e.acting, e.providerId, e.operationId, e.requiredOnCall)
-        acc.history += ModelMessage(
+        val assistantMsg = ModelMessage(
             role = "assistant", content = "", toolCallId = e.callId, toolName = e.tool,
             toolArgumentsJson = redactor.redactModelPayload(e.argumentsJson), thinkingSignature = e.thinkingSignature,
             assistantText = redactor.redactModelPayload(e.assistantText), reasoningContent = e.reasoning?.let(redactor::redactModelPayload),
         )
+        if (e.responseGroupId != null && e.responseGroupId == acc.activeResponseGroupId && canCoalesceIntoActiveGroup(acc)) {
+            acc.history.add(acc.activeResponseGroupAssistantEnd, assistantMsg)
+            acc.activeResponseGroupAssistantEnd += 1
+            acc.activeResponseGroupCallIds += e.callId
+        } else {
+            acc.history += assistantMsg
+            acc.activeResponseGroupId = e.responseGroupId
+            acc.activeResponseGroupAssistantEnd = if (e.responseGroupId != null) acc.history.size else -1
+            acc.activeResponseGroupCallIds.clear()
+            if (e.responseGroupId != null) acc.activeResponseGroupCallIds += e.callId
+        }
     }
 
     private fun foldToolResult(acc: Acc, e: KernelEvent.ToolResult, redactor: RecordRedactor) {
@@ -256,15 +282,38 @@ internal object SessionProjector {
             val cur = acc.items[idx] as? SessionItem.ToolCall
             if (cur != null) acc.items[idx] = cur.copy(output = redactor.redactHostView(e.output), status = e.status)
         }
-        acc.history += ModelMessage(role = "tool", content = redactor.redactModelPayload(e.output), toolCallId = e.callId, toolName = e.tool)
+        val modelPayload = e.modelOutput?.takeIf { it.isNotBlank() } ?: e.output
+        acc.history += ModelMessage(role = "tool", content = redactor.redactModelPayload(modelPayload), toolCallId = e.callId, toolName = e.tool)
         if (acc.openTools.isEmpty() && acc.deferredAfterTools.isNotEmpty()) {
+            clearActiveResponseGroup(acc)
             acc.history += acc.deferredAfterTools
             acc.deferredAfterTools.clear()
         }
     }
 
     private fun appendModelUserMessage(acc: Acc, message: ModelMessage) {
-        if (acc.openTools.isNotEmpty()) acc.deferredAfterTools += message else acc.history += message
+        if (acc.openTools.isNotEmpty()) {
+            acc.deferredAfterTools += message
+        } else {
+            clearActiveResponseGroup(acc)
+            acc.history += message
+        }
+    }
+
+    private fun canCoalesceIntoActiveGroup(acc: Acc): Boolean {
+        val end = acc.activeResponseGroupAssistantEnd
+        if (end <= 0 || end > acc.history.size) return false
+        for (i in end until acc.history.size) {
+            val m = acc.history[i]
+            if (m.role != "tool" || m.toolCallId !in acc.activeResponseGroupCallIds) return false
+        }
+        return true
+    }
+
+    private fun clearActiveResponseGroup(acc: Acc) {
+        acc.activeResponseGroupId = null
+        acc.activeResponseGroupAssistantEnd = -1
+        acc.activeResponseGroupCallIds.clear()
     }
 
     private fun foldTurnFinished(acc: Acc, id: ItemId, e: KernelEvent.TurnFinished, redactor: RecordRedactor) {
@@ -291,12 +340,30 @@ internal object SessionProjector {
             acc.history += ModelMessage(role = "tool", content = TOOL_OUTCOME_UNKNOWN, toolCallId = callId, toolName = open.tool)
         }
         if (acc.openTools.isEmpty() && acc.deferredAfterTools.isNotEmpty()) {
+            clearActiveResponseGroup(acc)
             acc.history += acc.deferredAfterTools
             acc.deferredAfterTools.clear()
         }
     }
 
+    private fun foldCompactionCheckpoint(acc: Acc, e: KernelEvent.CompactionCheckpoint, redactor: RecordRedactor) {
+        clearActiveResponseGroup(acc)
+        acc.history.clear()
+        acc.deferredAfterTools.clear()
+        for (m in e.messages) {
+            acc.history += m.copy(
+                content = redactor.redactModelPayload(m.content),
+                toolArgumentsJson = m.toolArgumentsJson?.let(redactor::redactModelPayload),
+                assistantText = redactor.redactModelPayload(m.assistantText),
+                reasoningContent = m.reasoningContent?.let(redactor::redactModelPayload),
+            )
+        }
+    }
+
     private fun recordUsage(acc: Acc, turnId: TurnId, usage: Usage, isTerminal: Boolean) {
+        if (!isTerminal && usage.inputTokens > 0) {
+            acc.lastObservedInputTokens = usage.inputTokens
+        }
         if (isTerminal) {
             acc.terminalUsageTurns += turnId
             acc.usageByTurn[turnId] = usage

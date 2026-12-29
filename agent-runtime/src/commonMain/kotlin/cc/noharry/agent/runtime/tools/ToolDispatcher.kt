@@ -73,7 +73,13 @@ internal sealed interface ToolPreflight {
         val reason: String,
         val alwaysAsk: Boolean = false,
     ) : ToolPreflight
-    data class Ready(val tool: RegisteredTool, val canonicalArgs: String, val operationId: String, val approvedBy: ApprovalSource?) : ToolPreflight
+    data class Ready(
+        val tool: RegisteredTool,
+        val canonicalArgs: String,
+        val operationId: String,
+        val approvedBy: ApprovalSource?,
+        val aliasRemappedCount: Int = 0,
+    ) : ToolPreflight
 }
 
 internal sealed interface ToolExecutionOutcome {
@@ -86,6 +92,7 @@ internal sealed interface ToolExecutionOutcome {
         val proposeTurnCompletion: Boolean = false,
         val proposedCompletionText: String? = null,
         val reconciledOperations: List<OperationResolution> = emptyList(),
+        val modelOutput: String? = null,
     ) : ToolExecutionOutcome
 }
 
@@ -190,7 +197,14 @@ internal class ToolDispatcher(
         if (hasDuplicateJsonKeys(request.argumentsJson)) {
             return ToolPreflight.Rejected(RuntimeErrorCode.SCHEMA_VALIDATION_FAILED.wireCode, duplicateJsonKeysResult(tool.exposedName))
         }
-        val canonicalArgs = canonicalActionArguments(request.argumentsJson)
+        val normalized = when (val norm = normalizeToolArguments(request.argumentsJson, tool.descriptor.parameterAliases)) {
+            is AliasNormalizationResult.Normalized -> norm
+            is AliasNormalizationResult.Conflict -> return ToolPreflight.Rejected(
+                RuntimeErrorCode.SCHEMA_VALIDATION_FAILED.wireCode,
+                conflictingAliasResult(tool.exposedName, norm.aliasKey, norm.canonicalKey),
+            )
+        }
+        val canonicalArgs = normalized.canonicalJson
         val ctx = ApprovalScopeContext(request.sessionId.value, request.spanId, request.turnId.value, request.approvalPolicy)
         val toolUse = ToolUse(toolName = tool.exposedName, argumentsJson = canonicalArgs, source = ToolSource.BACKEND)
         if (request.approvedSnapshot != null) {
@@ -199,10 +213,11 @@ internal class ToolDispatcher(
                 tool.descriptor.name, tool.descriptor.inputSchemaJson, tool.executionPolicy, tool.completionImpact,
             )
             if (drift != null) return ToolPreflight.Rejected("APPROVAL_DRIFT_REJECTED", drift)
-            return ToolPreflight.Ready(tool, canonicalArgs, operationId(request), request.approvedBy ?: ApprovalSource.USER)
+            return ToolPreflight.Ready(tool, canonicalArgs, operationId(request), request.approvedBy ?: ApprovalSource.USER, normalized.remappedCount)
         }
-        request.policyEvaluator?.let { return evaluateHostPolicy(it, tool, toolUse, canonicalArgs, ctx, request) }
-        return evaluateApprovalPolicy(tool, toolUse, canonicalArgs, ctx, request)
+        val decision = request.policyEvaluator?.let { evaluateHostPolicy(it, tool, toolUse, canonicalArgs, ctx, request) }
+            ?: evaluateApprovalPolicy(tool, toolUse, canonicalArgs, ctx, request)
+        return if (decision is ToolPreflight.Ready) decision.copy(aliasRemappedCount = normalized.remappedCount) else decision
     }
 
     suspend fun execute(
@@ -363,6 +378,7 @@ internal class ToolDispatcher(
             proposeTurnCompletion = proposeCompletion,
             proposedCompletionText = if (proposeCompletion) result.proposedCompletionText else null,
             reconciledOperations = if (reconciler == null) result.reconciledOperations else emptyList(),
+            modelOutput = result.modelContent?.takeIf(String::isNotBlank),
         )
     }
 

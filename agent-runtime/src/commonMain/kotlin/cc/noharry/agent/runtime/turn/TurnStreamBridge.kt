@@ -67,13 +67,15 @@ internal class TurnStreamBridge(
                 markFirstEvent()
                 closeReasoningIfOpen()
                 flushToolPrep(event.id, event.name)
+                val isFirstInRound = toolCalls.isEmpty()
                 toolCalls += PendingToolCall(
                     callId = event.id,
                     toolName = event.name,
                     argumentsJson = event.argumentsJson,
-                    assistantText = textBuf.toString(),
-                    reasoning = reasoningBuf.toString().takeIf(String::isNotBlank),
-                    thinkingSignature = signature,
+                    assistantText = if (isFirstInRound) textBuf.toString() else "",
+                    reasoning = if (isFirstInRound) reasoningBuf.toString().takeIf(String::isNotBlank) else null,
+                    thinkingSignature = if (isFirstInRound) signature else null,
+                    responseGroupId = attemptId,
                 )
             }
             is ModelEvent.UsageDelta -> handleUsage(event)

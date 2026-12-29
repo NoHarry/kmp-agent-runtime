@@ -2034,6 +2034,7 @@ public final class cc/noharry/agent/kit/coding/CodingVerificationHook : cc/nohar
 	public fun <init> (Lcc/noharry/agent/kit/coding/ExecutionEvidenceLedger;Lcc/noharry/agent/kit/coding/VerificationReservePolicy;Ljava/lang/Long;Ljava/lang/Integer;)V
 	public synthetic fun <init> (Lcc/noharry/agent/kit/coding/ExecutionEvidenceLedger;Lcc/noharry/agent/kit/coding/VerificationReservePolicy;Ljava/lang/Long;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun check (Lcc/noharry/agent/session/CompletionCheckContext;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun evaluateBudgetHint (JI)Ljava/lang/String;
 	public final fun evaluateReserve (J)Lcc/noharry/agent/kit/coding/VerificationBudgetAdvice;
 	public final fun evidenceSnapshot ()Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;
 	public fun onToolOutcome (Lcc/noharry/agent/session/ToolOutcomeEvent;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2068,9 +2069,10 @@ public final class cc/noharry/agent/kit/coding/ExecutionEvidenceLedger {
 
 public final class cc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot {
 	public fun <init> ()V
-	public fun <init> (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;)V
-	public synthetic fun <init> (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;Ljava/util/List;)V
+	public synthetic fun <init> (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()J
+	public final fun component10 ()Ljava/util/List;
 	public final fun component2 ()J
 	public final fun component3 ()Ljava/util/List;
 	public final fun component4 ()Ljava/util/List;
@@ -2079,8 +2081,8 @@ public final class cc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot {
 	public final fun component7 ()Ljava/util/List;
 	public final fun component8 ()Z
 	public final fun component9 ()Ljava/lang/Integer;
-	public final fun copy (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;)Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;
-	public static synthetic fun copy$default (Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;ILjava/lang/Object;)Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;
+	public final fun copy (JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;Ljava/util/List;)Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;JJLjava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ZLjava/lang/Integer;Ljava/util/List;ILjava/lang/Object;)Lcc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getHasBlockingIssues ()Z
 	public final fun getLastCheckFailed ()Z
@@ -2090,6 +2092,7 @@ public final class cc/noharry/agent/kit/coding/ExecutionEvidenceSnapshot {
 	public final fun getRejectedEdits ()Ljava/util/List;
 	public final fun getRunningProcesses ()Ljava/util/List;
 	public final fun getUnresolvedOperations ()Ljava/util/List;
+	public final fun getUnresolvedVerificationFailures ()Ljava/util/List;
 	public final fun getVerificationChecks ()Ljava/util/List;
 	public final fun getVerifiedMutationSeq ()J
 	public final fun getVerifiedMutations ()Ljava/util/List;
@@ -2367,36 +2370,63 @@ public abstract interface class cc/noharry/agent/kit/compaction/RemoteCompaction
 
 public final class cc/noharry/agent/kit/compaction/TieredCompactionConfig {
 	public fun <init> ()V
-	public fun <init> (IIIIIIIZ)V
-	public synthetic fun <init> (IIIIIIIZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (IIIIIIIIZDDDZJII)V
+	public synthetic fun <init> (IIIIIIIIZDDDZJIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
+	public final fun component10 ()D
+	public final fun component11 ()D
+	public final fun component12 ()D
+	public final fun component13 ()Z
+	public final fun component14 ()J
+	public final fun component15 ()I
+	public final fun component16 ()I
 	public final fun component2 ()I
 	public final fun component3 ()I
 	public final fun component4 ()I
 	public final fun component5 ()I
 	public final fun component6 ()I
 	public final fun component7 ()I
-	public final fun component8 ()Z
-	public final fun copy (IIIIIIIZ)Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;
-	public static synthetic fun copy$default (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;IIIIIIIZILjava/lang/Object;)Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;
+	public final fun component8 ()I
+	public final fun component9 ()Z
+	public final fun copy (IIIIIIIIZDDDZJII)Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;IIIIIIIIZDDDZJIIILjava/lang/Object;)Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEnableLlmSummary ()Z
 	public final fun getImageCharEstimate ()I
+	public final fun getLayer1TargetRatio ()D
+	public final fun getLlmMaxInputChars ()I
+	public final fun getLlmSummaryTimeoutMillis ()J
+	public final fun getMaxConsecutiveLlmFailures ()I
 	public final fun getMaxRetainedImages ()I
 	public final fun getMaxSummaryUtf8Bytes ()I
 	public final fun getMicroPruneHeadChars ()I
+	public final fun getMicroPruneMinReductionRatio ()D
 	public final fun getMicroPruneOutputChars ()I
+	public final fun getMicroPruneTailChars ()I
 	public final fun getPreferRemoteWhenAvailable ()Z
 	public final fun getPreviewChars ()I
 	public final fun getRetainedTailGroups ()I
+	public final fun getTargetBudgetRatio ()D
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 
 public final class cc/noharry/agent/kit/compaction/TieredCompactionStrategy : cc/noharry/agent/session/CompactionStrategy {
+	public static final field Companion Lcc/noharry/agent/kit/compaction/TieredCompactionStrategy$Companion;
+	public static final field MODE_LLM_SUMMARY Ljava/lang/String;
+	public static final field MODE_MICRO_PRUNE Ljava/lang/String;
+	public static final field MODE_REMOTE Ljava/lang/String;
+	public static final field MODE_STRUCTURED_SUMMARY Ljava/lang/String;
+	public static final field MODE_UNCHANGED Ljava/lang/String;
 	public fun <init> ()V
-	public fun <init> (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lcc/noharry/agent/kit/compaction/RemoteCompactionProvider;)V
-	public synthetic fun <init> (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lcc/noharry/agent/kit/compaction/RemoteCompactionProvider;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lcc/noharry/agent/kit/compaction/RemoteCompactionProvider;Lcc/noharry/agent/spi/model/ModelClient;Lcc/noharry/agent/spi/model/ModelRef;)V
+	public synthetic fun <init> (Lcc/noharry/agent/kit/compaction/TieredCompactionConfig;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lcc/noharry/agent/kit/compaction/RemoteCompactionProvider;Lcc/noharry/agent/spi/model/ModelClient;Lcc/noharry/agent/spi/model/ModelRef;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun compact (Lcc/noharry/agent/session/CompactionRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun withModelClient (Lcc/noharry/agent/spi/model/ModelClient;Lcc/noharry/agent/spi/model/ModelRef;)Lcc/noharry/agent/kit/compaction/TieredCompactionStrategy;
+	public static synthetic fun withModelClient$default (Lcc/noharry/agent/kit/compaction/TieredCompactionStrategy;Lcc/noharry/agent/spi/model/ModelClient;Lcc/noharry/agent/spi/model/ModelRef;ILjava/lang/Object;)Lcc/noharry/agent/kit/compaction/TieredCompactionStrategy;
+}
+
+public final class cc/noharry/agent/kit/compaction/TieredCompactionStrategy$Companion {
 }
 
 public final class cc/noharry/agent/kit/memory/DreamConsolidator {
@@ -3188,6 +3218,29 @@ public final class cc/noharry/agent/kit/trajectory/MetricsExportV1 {
 	public final fun toJsonObject (Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;)Lkotlinx/serialization/json/JsonObject;
 }
 
+public final class cc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary {
+	public fun <init> ()V
+	public fun <init> (ILjava/util/Map;JJII)V
+	public synthetic fun <init> (ILjava/util/Map;JJIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/util/Map;
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun component5 ()I
+	public final fun component6 ()I
+	public final fun copy (ILjava/util/Map;JJII)Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;ILjava/util/Map;JJIIILjava/lang/Object;)Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCheckpointCount ()I
+	public final fun getModes ()Ljava/util/Map;
+	public final fun getSummarizerInputTokens ()I
+	public final fun getSummarizerOutputTokens ()I
+	public final fun getTotalAfterChars ()J
+	public final fun getTotalBeforeChars ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class cc/noharry/agent/kit/trajectory/TrajectoryForensicFinding {
 	public fun <init> (Ljava/lang/String;JLjava/lang/String;)V
 	public final fun component1 ()Ljava/lang/String;
@@ -3205,14 +3258,18 @@ public final class cc/noharry/agent/kit/trajectory/TrajectoryForensicFinding {
 
 public final class cc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary {
 	public fun <init> ()V
-	public fun <init> (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;)V
-	public synthetic fun <init> (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;III)V
+	public synthetic fun <init> (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;IIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component10 ()I
 	public final fun component11 ()I
 	public final fun component12 ()Ljava/util/Map;
 	public final fun component13 ()Ljava/util/Map;
 	public final fun component14 ()Ljava/util/List;
+	public final fun component15 ()Ljava/util/Map;
+	public final fun component16 ()I
+	public final fun component17 ()I
+	public final fun component18 ()I
 	public final fun component2 ()I
 	public final fun component3 ()I
 	public final fun component4 ()I
@@ -3221,15 +3278,19 @@ public final class cc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary {
 	public final fun component7 ()I
 	public final fun component8 ()I
 	public final fun component9 ()I
-	public final fun copy (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;)Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
-	public static synthetic fun copy$default (Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;ILjava/lang/Object;)Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
+	public final fun copy (IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;III)Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;IIIIIIIIIIILjava/util/Map;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;IIIILjava/lang/Object;)Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAliasRemappedCalls ()I
+	public final fun getBudgetLowNoticeCount ()I
 	public final fun getBusinessToolCalls ()I
 	public final fun getCompactionCount ()I
+	public final fun getCompletionChallengeCount ()I
 	public final fun getEarlyYieldCount ()I
 	public final fun getErrorClasses ()Ljava/util/Map;
 	public final fun getFindings ()Ljava/util/List;
 	public final fun getLoopNoticeCount ()I
+	public final fun getNoticeCountByKind ()Ljava/util/Map;
 	public final fun getPhantomPathCount ()I
 	public final fun getPollCallCount ()I
 	public final fun getRedundantCdCount ()I
@@ -3309,8 +3370,8 @@ public final class cc/noharry/agent/kit/trajectory/TrajectoryRoundView {
 }
 
 public final class cc/noharry/agent/kit/trajectory/TrajectorySessionView {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;J)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/util/Map;
 	public final fun component11 ()Ljava/lang/Long;
@@ -3318,8 +3379,9 @@ public final class cc/noharry/agent/kit/trajectory/TrajectorySessionView {
 	public final fun component13 ()Ljava/lang/String;
 	public final fun component14 ()Ljava/lang/String;
 	public final fun component15 ()Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;
-	public final fun component16 ()Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
-	public final fun component17 ()J
+	public final fun component16 ()Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;
+	public final fun component17 ()Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
+	public final fun component18 ()J
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -3328,9 +3390,10 @@ public final class cc/noharry/agent/kit/trajectory/TrajectorySessionView {
 	public final fun component7 ()I
 	public final fun component8 ()Ljava/util/List;
 	public final fun component9 ()Lcc/noharry/agent/Usage;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;J)Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;
-	public static synthetic fun copy$default (Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;JILjava/lang/Object;)Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;J)Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JILjava/util/List;Lcc/noharry/agent/Usage;Ljava/util/Map;Ljava/lang/Long;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/kit/trajectory/TrajectorySubagentSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;JILjava/lang/Object;)Lcc/noharry/agent/kit/trajectory/TrajectorySessionView;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCompaction ()Lcc/noharry/agent/kit/trajectory/TrajectoryCompactionSummary;
 	public final fun getCreatedAtEpochMillis ()Ljava/lang/Long;
 	public final fun getExtensionEventCounts ()Ljava/util/Map;
 	public final fun getForensics ()Lcc/noharry/agent/kit/trajectory/TrajectoryForensicsSummary;
@@ -3626,6 +3689,71 @@ public final class cc/noharry/agent/kit/workspace/VirtualWorkspaceReadGuard {
 	public final fun checkForWrite (Ljava/lang/String;)Lcc/noharry/agent/kit/workspace/ReadGuardDecision;
 	public final fun clear ()V
 	public final fun record (Ljava/lang/String;Ljava/lang/String;Z)V
+}
+
+public final class cc/noharry/agent/kit/workspace/VirtualWorkspaceToolProvider : cc/noharry/agent/spi/ToolProvider {
+	public static final field Companion Lcc/noharry/agent/kit/workspace/VirtualWorkspaceToolProvider$Companion;
+	public static final field PROVIDER_ID Ljava/lang/String;
+	public static final field TOOL_EDIT_FILE Ljava/lang/String;
+	public static final field TOOL_GREP Ljava/lang/String;
+	public static final field TOOL_LIST_DIR Ljava/lang/String;
+	public static final field TOOL_READ_FILE Ljava/lang/String;
+	public static final field TOOL_WRITE_FILE Ljava/lang/String;
+	public fun <init> (Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions;Lkotlin/jvm/functions/Function3;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lcc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions;Lkotlin/jvm/functions/Function3;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun callTool (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/spi/ToolCallContext;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getDisplayName ()Ljava/lang/String;
+	public fun getProviderConcurrency ()Lcc/noharry/agent/spi/ProviderConcurrencyDeclaration;
+	public fun getProviderId ()Ljava/lang/String;
+	public fun initialize (Lcc/noharry/agent/spi/ToolInitializeContext;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun listPrompts (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun listResources (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun listTools (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class cc/noharry/agent/kit/workspace/VirtualWorkspaceToolProvider$Companion {
+	public final fun getALL_TOOL_NAMES ()Ljava/util/Set;
+	public final fun getMUTATING_TOOL_NAMES ()Ljava/util/Set;
+	public final fun getREAD_ONLY_TOOL_NAMES ()Ljava/util/Set;
+}
+
+public final class cc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions {
+	public fun <init> ()V
+	public fun <init> (IIIIIJJIIJIIZJ)V
+	public synthetic fun <init> (IIIIIJJIIJIIZJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component10 ()J
+	public final fun component11 ()I
+	public final fun component12 ()I
+	public final fun component13 ()Z
+	public final fun component14 ()J
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()I
+	public final fun component5 ()I
+	public final fun component6 ()J
+	public final fun component7 ()J
+	public final fun component8 ()I
+	public final fun component9 ()I
+	public final fun copy (IIIIIJJIIJIIZJ)Lcc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions;
+	public static synthetic fun copy$default (Lcc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions;IIIIIJJIIJIIZJILjava/lang/Object;)Lcc/noharry/agent/kit/workspace/WorkspaceBasicToolOptions;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDefaultGrepCaseSensitive ()Z
+	public final fun getDefaultGrepLimit ()I
+	public final fun getDefaultReadLines ()I
+	public final fun getEarlyStopLineCountThresholdBytes ()J
+	public final fun getMaxEditFileBytes ()J
+	public final fun getMaxGrepLimit ()I
+	public final fun getMaxGrepOutputChars ()I
+	public final fun getMaxGrepPreviewChars ()I
+	public final fun getMaxGrepScanBytes ()J
+	public final fun getMaxReadContentChars ()I
+	public final fun getMaxReadLineChars ()I
+	public final fun getMaxReadLines ()I
+	public final fun getMaxReadScanBytes ()J
+	public final fun getReadChunkBytes ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class cc/noharry/agent/kit/workspace/WorkspacePathOperation : java/lang/Enum {
@@ -6610,6 +6738,17 @@ public final class cc/noharry/agent/models/ModelClients {
 	public final fun supportedApis ()Ljava/util/Set;
 }
 
+public final class cc/noharry/agent/models/ModelContextWindowCatalog {
+	public static final field DEFAULT_CHARS_PER_TOKEN D
+	public static final field DEFAULT_THRESHOLD_RATIO D
+	public static final field INSTANCE Lcc/noharry/agent/models/ModelContextWindowCatalog;
+	public final fun lookupFromCatalog (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Long;
+	public final fun recommendedHistoryChars (JDD)I
+	public static synthetic fun recommendedHistoryChars$default (Lcc/noharry/agent/models/ModelContextWindowCatalog;JDDILjava/lang/Object;)I
+	public final fun resolve (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)Ljava/lang/Long;
+	public static synthetic fun resolve$default (Lcc/noharry/agent/models/ModelContextWindowCatalog;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Ljava/lang/Long;
+}
+
 public final class cc/noharry/agent/models/ModelProviderCatalog {
 	public static final field INSTANCE Lcc/noharry/agent/models/ModelProviderCatalog;
 	public final fun find (Ljava/lang/String;)Lcc/noharry/agent/models/ModelProviderSpec;
@@ -7247,15 +7386,19 @@ public final class cc/noharry/agent/vfs/VfsSearchResult$InvalidPattern : cc/noha
 }
 
 public final class cc/noharry/agent/vfs/VfsSearchResult$Matches : cc/noharry/agent/vfs/VfsSearchResult {
-	public fun <init> (Ljava/util/List;J)V
-	public synthetic fun <init> (Ljava/util/List;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/List;JZLjava/lang/String;)V
+	public synthetic fun <init> (Ljava/util/List;JZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/util/List;
 	public final fun component2 ()J
-	public final fun copy (Ljava/util/List;J)Lcc/noharry/agent/vfs/VfsSearchResult$Matches;
-	public static synthetic fun copy$default (Lcc/noharry/agent/vfs/VfsSearchResult$Matches;Ljava/util/List;JILjava/lang/Object;)Lcc/noharry/agent/vfs/VfsSearchResult$Matches;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/util/List;JZLjava/lang/String;)Lcc/noharry/agent/vfs/VfsSearchResult$Matches;
+	public static synthetic fun copy$default (Lcc/noharry/agent/vfs/VfsSearchResult$Matches;Ljava/util/List;JZLjava/lang/String;ILjava/lang/Object;)Lcc/noharry/agent/vfs/VfsSearchResult$Matches;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getMatches ()Ljava/util/List;
 	public final fun getScannedBytes ()J
+	public final fun getTruncated ()Z
+	public final fun getTruncationReason ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

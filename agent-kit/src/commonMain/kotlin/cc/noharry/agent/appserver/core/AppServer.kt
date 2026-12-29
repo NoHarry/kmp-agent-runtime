@@ -161,6 +161,7 @@ class AppServer(val config: AppServerConfig) {
         config.trustedAutoApproveProviderIds,
         config.contextContributors, config.completionHooks, config.compactionStrategy,
         config.defaultMaxRounds, config.defaultMaxToolCallsPerTurn, config.defaultReasoningEffort,
+        config.maxHistoryChars,
     )
 
     private val runtimeLifecycleHook = object : TurnLifecycleHook {

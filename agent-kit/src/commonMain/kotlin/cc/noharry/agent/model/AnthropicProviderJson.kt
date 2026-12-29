@@ -52,8 +52,9 @@ internal fun anthropicRequest(
     body = buildJsonObject {
         val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
         val options = request.modelRef.providerOptions(ANTHROPIC_PROVIDER_NAME, model, effectiveEffort)
+        val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
         put("model", model)
-        put("max_tokens", outputTokens(model, options, maxOutputTokens))
+        put("max_tokens", outputTokens(model, options, effectiveMaxOut))
         put("stream", stream)
         // Automatic caching: the API marks the last cacheable block and moves the mark as the conversation grows.
         if (promptCaching) put("cache_control", buildJsonObject { put("type", "ephemeral") })
@@ -674,7 +675,8 @@ internal fun anthropicWireProfile(
 ): String {
     val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
     val options = request.modelRef.providerOptions(ANTHROPIC_PROVIDER_NAME, model, effectiveEffort)
-    val limit = outputTokens(model, options, maxOutputTokens)
+    val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
+    val limit = outputTokens(model, options, effectiveMaxOut)
     val variant = buildJsonObject { putAnthropicThinking(options) }
     return "anthropic model=$model max_tokens=$limit search=${wireSearch(serverSideSearch, searchCapability)} " +
         "cache=$promptCaching stream=$stream variant=$variant"

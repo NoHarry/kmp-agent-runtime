@@ -233,7 +233,31 @@ data class ToolCallResult(
     /** Optional proposed final turn response paired with [proposeTurnCompletion]. */
     @property:ExperimentalAgentRuntimeApi
     val proposedCompletionText: String? = null,
+    /**
+     * Optional compact model-facing text projection of this result. When present, the runtime sends
+     * [modelContent] to the model while retaining full structured [resultJson] for host UI, audit logs,
+     * and Ring-2 [cc.noharry.agent.session.ToolOutcomeListener] consumers.
+     */
+    @property:ExperimentalAgentRuntimeApi
+    val modelContent: String? = null,
 ) {
+    constructor(
+        success: Boolean,
+        resultJson: String,
+        retryable: Boolean = false,
+        trace: ToolCallTrace? = null,
+        images: List<ModelImage> = emptyList(),
+        commitStatus: RuntimeCommitStatus?,
+        reconciledOperations: List<OperationResolution>,
+        outcomeKind: ToolOutcomeKind?,
+        proposeTurnCompletion: Boolean,
+        proposedCompletionText: String?,
+    ) : this(
+        success, resultJson, retryable, trace, images, commitStatus, reconciledOperations, outcomeKind,
+        proposeTurnCompletion = proposeTurnCompletion, proposedCompletionText = proposedCompletionText,
+        modelContent = null,
+    )
+
     constructor(
         success: Boolean,
         resultJson: String,
@@ -245,7 +269,7 @@ data class ToolCallResult(
         outcomeKind: ToolOutcomeKind?,
     ) : this(
         success, resultJson, retryable, trace, images, commitStatus, reconciledOperations, outcomeKind,
-        proposeTurnCompletion = false, proposedCompletionText = null,
+        proposeTurnCompletion = false, proposedCompletionText = null, modelContent = null,
     )
 
     constructor(
@@ -258,7 +282,7 @@ data class ToolCallResult(
         reconciledOperations: List<OperationResolution>,
     ) : this(
         success, resultJson, retryable, trace, images, commitStatus, reconciledOperations,
-        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null,
+        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null, modelContent = null,
     )
 
     constructor(
@@ -270,7 +294,7 @@ data class ToolCallResult(
         commitStatus: RuntimeCommitStatus?,
     ) : this(
         success, resultJson, retryable, trace, images, commitStatus, emptyList(),
-        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null,
+        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null, modelContent = null,
     )
 
     constructor(
@@ -281,7 +305,7 @@ data class ToolCallResult(
         images: List<ModelImage> = emptyList(),
     ) : this(
         success, resultJson, retryable, trace, images, commitStatus = null, reconciledOperations = emptyList(),
-        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null,
+        outcomeKind = null, proposeTurnCompletion = false, proposedCompletionText = null, modelContent = null,
     )
 }
 

@@ -5,12 +5,14 @@ package cc.noharry.agent.samples.bench
 import cc.noharry.agent.TurnInput
 import cc.noharry.agent.TurnOptions
 import cc.noharry.agent.TurnStatus
+import cc.noharry.agent.kit.compaction.TieredCompactionStrategy
 import cc.noharry.agent.kit.trajectory.MetricsExportV1
 import cc.noharry.agent.mcp.McpHttpClient
 import cc.noharry.agent.mcp.McpToolProvider
 import cc.noharry.agent.models.ModelApi
 import cc.noharry.agent.models.ModelClientConfig
 import cc.noharry.agent.models.ModelClients
+import cc.noharry.agent.models.ModelContextWindowCatalog
 import cc.noharry.agent.models.defaultAgentModelsHttpTransport
 import cc.noharry.agent.runtime.DefaultAgentRuntime
 import cc.noharry.agent.runtime.RuntimeConfig
@@ -91,15 +93,26 @@ private fun buildRuntime(spec: BenchSpec, store: SessionStore): DefaultAgentRunt
         spec.systemPrompt?.takeIf { it.isNotBlank() },
         spec.runContext?.takeIf { it.isNotBlank() },
     ).joinToString("\n\n")
+    val modelClient = createModelClient(spec, http)
+    val effectiveMaxHistoryChars = spec.contextWindowTokens?.takeIf { it > 0L }?.let { tokens ->
+        ModelContextWindowCatalog.recommendedHistoryChars(tokens, spec.compactionThresholdRatio)
+    } ?: ModelContextWindowCatalog.resolve(spec.protocol, spec.model)?.let { tokens ->
+        ModelContextWindowCatalog.recommendedHistoryChars(tokens, spec.compactionThresholdRatio)
+    } ?: 120_000
+    val compaction = TieredCompactionStrategy().let { strategy ->
+        if (spec.protocol == "mock") strategy else strategy.withModelClient(modelClient)
+    }
     return DefaultAgentRuntime(
         store = store,
         config = RuntimeConfig(
-            modelClient = createModelClient(spec, http),
+            modelClient = modelClient,
             toolProviders = providers,
             systemInstructions = instructions,
             defaultApprovalPolicy = spec.approvalPolicy,
             maxRounds = spec.maxModelRounds ?: 20,
             maxToolCalls = spec.maxToolCallsPerTurn ?: 50,
+            compactionStrategy = compaction,
+            maxHistoryChars = effectiveMaxHistoryChars,
         ),
     )
 }

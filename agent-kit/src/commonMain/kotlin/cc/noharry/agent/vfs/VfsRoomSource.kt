@@ -169,16 +169,30 @@ private fun searchFiles(
     val matcher = VfsSearchMatcher(pattern)
     var scanned = 0L
     val matches = mutableListOf<VfsSearchMatch>()
-    files.forEach { file ->
+    var truncated = false
+    var truncationReason: String? = null
+    for (file in files) {
         scanned += file.text.utf8EncodedSize()
-        if (scanned > maxScanBytes) return VfsSearchResult.BudgetExceeded
-        file.text.lineSequence().forEachIndexed { index, line ->
-            if (matches.size < maxMatches && matcher.matches(line)) {
-                matches += VfsSearchMatch(file.path, index + 1, line)
+        if (scanned > maxScanBytes) {
+            return if (matches.isNotEmpty()) {
+                VfsSearchResult.Matches(matches, scannedBytes = scanned, truncated = true, truncationReason = "SCAN_BUDGET")
+            } else {
+                VfsSearchResult.BudgetExceeded
             }
         }
+        file.text.lineSequence().forEachIndexed { index, line ->
+            if (matcher.matches(line)) {
+                if (matches.size < maxMatches) {
+                    matches += VfsSearchMatch(file.path, index + 1, line)
+                } else {
+                    truncated = true
+                    truncationReason = truncationReason ?: "MATCH_LIMIT"
+                }
+            }
+        }
+        if (truncated) break
     }
-    return VfsSearchResult.Matches(matches, scannedBytes = scanned)
+    return VfsSearchResult.Matches(matches, scannedBytes = scanned, truncated = truncated, truncationReason = truncationReason)
 }
 
 private fun parseUpdate(content: String): VfsRoomUpdateRow? {

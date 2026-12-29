@@ -106,19 +106,18 @@ class ModelVariantRegistryTest {
     }
 
     @Test
-    fun deepSeekV4DefaultsToDisabledThinkingNoneEffort() {
+    fun deepSeekV4OpenAiDefaultLeavesThinkingToServer() {
         val body = openAiRequest(
             apiKey = "key",
             baseUrl = "https://provider.test/v1",
             model = "deepseek-v4-flash",
             request = request(ModelRef("openai", "deepseek-v4-flash")),
         ).bodyObject()
-        val thinking = body["thinking"]?.jsonObject
 
         assertEquals("deepseek-v4-flash", body["model"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("disabled", thinking?.get("type")?.jsonPrimitive?.contentOrNull)
+        assertNull(body["thinking"])
         assertNull(body["reasoning_effort"])
-        assertEquals("none", ModelVariantRegistry.defaultVariant("openai", "deepseek-v4-flash"))
+        assertNull(ModelVariantRegistry.defaultVariant("openai", "deepseek-v4-flash"))
     }
 
     @Test
@@ -197,7 +196,8 @@ class ModelVariantRegistryTest {
             model = "deepseek-v4-flash",
             request = request(ModelRef("my-relay", "deepseek-v4-pro", "high")),
         ).bodyObject()
-        assertEquals("disabled", other["thinking"]?.jsonObject?.get("type")?.jsonPrimitive?.contentOrNull)
+        assertNull(other["thinking"])
+        assertNull(other["reasoning_effort"])
         // A reasoning model the registry does not list still gets the effort the host chose.
         val unlisted = openAiRequest(
             apiKey = "key",
@@ -313,7 +313,7 @@ class ModelVariantRegistryTest {
         val variants = ModelVariantRegistry.variants("anthropic", "deepseek-v4-flash").map { it.id }
 
         assertEquals(listOf("none", "low", "medium", "high", "max"), variants)
-        assertEquals("none", ModelVariantRegistry.defaultVariant("anthropic", "deepseek-v4-flash"))
+        assertNull(ModelVariantRegistry.defaultVariant("anthropic", "deepseek-v4-flash"))
     }
 
     @Test
@@ -334,18 +334,16 @@ class ModelVariantRegistryTest {
     }
 
     @Test
-    fun deepSeekV4AnthropicDefaultDisablesThinking() {
+    fun deepSeekV4AnthropicDefaultLeavesThinkingToServer() {
         val body = anthropicRequest(
             apiKey = "key",
             baseUrl = "https://api.deepseek.com/anthropic",
             model = "deepseek-v4-flash",
             request = request(ModelRef("anthropic", "deepseek-v4-flash")),
         ).bodyObject()
-        val thinking = body["thinking"]?.jsonObject
 
-        assertEquals("disabled", thinking?.get("type")?.jsonPrimitive?.contentOrNull)
+        assertNull(body["thinking"])
         assertNull(body["output_config"])
-        assertNull(thinking?.get("budget_tokens"))
     }
 
     @Test

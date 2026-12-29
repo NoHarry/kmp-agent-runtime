@@ -105,14 +105,14 @@ internal class TurnExecCtx(
     val toolDispatcher: ToolDispatcher,
     val toolPolicyEvaluator: ToolPolicyEvaluator?,
     val compactionStrategy: CompactionStrategy?,
+    val maxHistoryCharsOverride: Int? = null,
     val completionHooks: List<CompletionHook>,
     val toolOutcomeListeners: List<ToolOutcomeListener>,
     val reconciler: OperationReconciler,
     baseOpSeq: Long,
 ) {
     private var opSeq: Long = baseOpSeq
-    var compactionWatermarkRawCount: Int = 0
-    var compactedPrefix: List<ModelMessage>? = null
+    var budgetReserveNoticeSent: Boolean = false
     fun nextOpSeq(): Long = ++opSeq
 }
 

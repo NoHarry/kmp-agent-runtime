@@ -141,6 +141,7 @@ data class TurnExecutionBinding(
     val contextContributors: List<ContextContributor>? = null,
     val completionHookFactory: (() -> List<CompletionHook>)? = null,
     val compactionStrategy: CompactionStrategy? = null,
+    val maxHistoryChars: Int? = null,
     val turnLifecycleHook: TurnLifecycleHook? = null,
     val toolOutcomeListener: ToolOutcomeListener? = null,
     val requestId: String? = null,
@@ -150,6 +151,7 @@ data class TurnExecutionBinding(
         require(providerConcurrency == null || providerConcurrency > 0) { "providerConcurrency must be positive." }
         require(maxRounds == null || maxRounds >= 1) { "maxRounds must be >= 1." }
         require(maxToolCallsPerTurn == null || maxToolCallsPerTurn >= 0) { "maxToolCallsPerTurn must not be negative." }
+        require(maxHistoryChars == null || maxHistoryChars > 0) { "maxHistoryChars must be positive." }
         require(reasoningEffort == null || reasoningEffort.isNotBlank()) { "reasoningEffort must not be blank." }
         require(deadlineMillis == null || deadlineMillis > 0L) { "deadlineMillis must be positive." }
         require(deadlineEpochMillis == null || deadlineEpochMillis > 0L) { "deadlineEpochMillis must be positive." }

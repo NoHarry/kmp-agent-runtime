@@ -110,19 +110,39 @@ class VfsFileSource(root: File) : VfsSource {
         val matcher = VfsSearchMatcher(pattern, ignoreCase = options.ignoreCase)
         var scanned = 0L
         val matches = mutableListOf<VfsSearchMatch>()
+        var hitMatchLimit = false
         for (file in safeSearchFiles(target)) {
-            if (matches.size >= maxMatches) break
             val rel = if (rootIsFile) "" else file.relativeTo(canonicalRoot).invariantSeparatorsPath
             if (includeGlob != null && !includeGlob.matches(rel)) continue
             if (excludeGlob != null && excludeGlob.matches(rel)) continue
+            if (matches.size >= maxMatches) {
+                hitMatchLimit = true
+                break
+            }
             val remainingBudget = maxScanBytes - scanned
-            if (remainingBudget < 0L) return VfsSearchResult.BudgetExceeded
+            if (remainingBudget < 0L) return budgetOrPartial(matches, scanned)
             val result = scanFile(file, matcher, options, maxMatches, matches, remainingBudget)
             scanned += result.scannedBytes
-            if (result.budgetExceeded || scanned > maxScanBytes) return VfsSearchResult.BudgetExceeded
+            if (result.budgetExceeded || scanned > maxScanBytes) return budgetOrPartial(matches, scanned)
+            if (result.stoppedAtMatchLimit) {
+                hitMatchLimit = true
+                break
+            }
         }
-        return VfsSearchResult.Matches(matches.toList(), scannedBytes = scanned)
+        return VfsSearchResult.Matches(
+            matches = matches.toList(),
+            scannedBytes = scanned,
+            truncated = hitMatchLimit,
+            truncationReason = if (hitMatchLimit) "MATCH_LIMIT" else null,
+        )
     }
+
+    private fun budgetOrPartial(matches: List<VfsSearchMatch>, scanned: Long): VfsSearchResult =
+        if (matches.isNotEmpty()) {
+            VfsSearchResult.Matches(matches.toList(), scannedBytes = scanned, truncated = true, truncationReason = "SCAN_BUDGET")
+        } else {
+            VfsSearchResult.BudgetExceeded
+        }
 
     override suspend fun deleteTree(relativePath: String): Boolean {
         val target = resolveForWrite(relativePath) ?: return false
@@ -245,6 +265,7 @@ private data class VfsTextWindow(
 private data class FileScanResult(
     val scannedBytes: Long,
     val budgetExceeded: Boolean,
+    val stoppedAtMatchLimit: Boolean = false,
 )
 
 private fun toAbsolutePath(relativePath: String): String =
@@ -373,7 +394,11 @@ private fun scanTextStream(
             if ((byte.toInt() and BYTE_MASK) == LF_BYTE) {
                 val line = lineBuffer.toByteArray().stripTrailingCr().toString(Charsets.UTF_8)
                 lineBuffer.reset()
-                if (scanner.accept(lineNumber, line)) { scanner.finish(); return FileScanResult(scanned, false) }
+                if (scanner.accept(lineNumber, line)) {
+                    scanner.finish()
+                    val hasMore = (index + 1 < read) || (input.read() >= 0)
+                    return FileScanResult(scanned, false, stoppedAtMatchLimit = matches.size >= maxMatches && hasMore)
+                }
                 lineNumber += 1
             } else {
                 lineBuffer.write(byte.toInt())

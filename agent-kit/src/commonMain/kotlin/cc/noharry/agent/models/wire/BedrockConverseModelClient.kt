@@ -65,7 +65,7 @@ class BedrockConverseModelClient(
 
     override fun wireProfile(request: ModelRequest): String =
         "bedrock-converse-stream model=$model region=$region stream=$stream " +
-            "maxOutputTokens=${maxOutputTokens ?: "none"} promptCaching=$promptCaching"
+            "maxOutputTokens=${request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens ?: "none"} promptCaching=$promptCaching"
 
     override fun complete(request: ModelRequest): Flow<ModelEvent> = flow {
         val httpReq = buildSignedHttpRequest(request)
@@ -107,7 +107,7 @@ class BedrockConverseModelClient(
         if (request.tools.isNotEmpty()) {
             putJsonObject("toolConfig") { put("tools", encodeTools(request.tools)) }
         }
-        maxOutputTokens?.let { maxOut ->
+        (request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens)?.let { maxOut ->
             putJsonObject("inferenceConfig") { put("maxTokens", maxOut) }
         }
     }

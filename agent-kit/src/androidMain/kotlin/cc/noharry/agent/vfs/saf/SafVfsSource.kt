@@ -168,10 +168,14 @@ class SafVfsSource private constructor(
     ): VfsSearchResult {
         val matches = mutableListOf<VfsSearchMatch>()
         var scannedBytes = 0L
+        var hitMatchLimit = false
         for ((path, document) in start.searchFiles(relativePath.trim('/'))) {
-            if (matches.size >= maxMatches) break
+            if (matches.size >= maxMatches) {
+                hitMatchLimit = true
+                break
+            }
             val remainingBudget = maxScanBytes - scannedBytes
-            if (remainingBudget < 0L) return VfsSearchResult.BudgetExceeded
+            if (remainingBudget < 0L) return safBudgetOrPartial(matches, scannedBytes)
             val scan = contentResolver.openInputStream(document.uri)?.use { input ->
                 scanSafTextStream(
                     input = input,
@@ -182,11 +186,27 @@ class SafVfsSource private constructor(
                 )
             } ?: SafSearchScan(emptyList(), 0L, budgetExceeded = false, binary = false)
             scannedBytes += scan.scannedBytes
-            if (scan.budgetExceeded || scannedBytes > maxScanBytes) return VfsSearchResult.BudgetExceeded
             if (!scan.binary) matches += scan.matches
+            if (scan.budgetExceeded || scannedBytes > maxScanBytes) return safBudgetOrPartial(matches, scannedBytes)
+            if (scan.matchLimitReached) {
+                hitMatchLimit = true
+                break
+            }
         }
-        return VfsSearchResult.Matches(matches.toList(), scannedBytes = scannedBytes)
+        return VfsSearchResult.Matches(
+            matches = matches.toList(),
+            scannedBytes = scannedBytes,
+            truncated = hitMatchLimit,
+            truncationReason = if (hitMatchLimit) "MATCH_LIMIT" else null,
+        )
     }
+
+    private fun safBudgetOrPartial(matches: List<VfsSearchMatch>, scannedBytes: Long): VfsSearchResult =
+        if (matches.isNotEmpty()) {
+            VfsSearchResult.Matches(matches.toList(), scannedBytes = scannedBytes, truncated = true, truncationReason = "SCAN_BUDGET")
+        } else {
+            VfsSearchResult.BudgetExceeded
+        }
 
     private fun DocumentFile.searchFiles(path: String): Sequence<Pair<String, DocumentFile>> =
         if (isFile) {

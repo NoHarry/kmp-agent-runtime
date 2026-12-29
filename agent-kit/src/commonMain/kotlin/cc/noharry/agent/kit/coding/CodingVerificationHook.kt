@@ -107,6 +107,15 @@ class CodingVerificationHook(
     /** Returns an immutable snapshot of the execution evidence accumulated for this turn. */
     fun evidenceSnapshot(): ExecutionEvidenceSnapshot = ledger.snapshot()
 
+    override fun evaluateBudgetHint(remainingBudgetMillis: Long, round: Int): String? {
+        if (round <= 0 || (maxRounds != null && round >= maxRounds - 1)) return null
+        val advice = evaluateReserve(remainingBudgetMillis)
+        if (advice.promptHint != null) return advice.promptHint
+        if (!advice.inReserveWindow) return null
+        return "Time budget reserve active (${remainingBudgetMillis / 1000L}s left, reserve=${advice.reserveMillis / 1000L}s): " +
+            "stop broad exploration now, apply your best change or conclude with concrete findings, and run a fast verification pass."
+    }
+
     /** Evaluates whether remaining turn time has entered the reserved verification window. */
     fun evaluateReserve(remainingBudgetMillis: Long): VerificationBudgetAdvice {
         val evidence = ledger.snapshot()
@@ -154,39 +163,96 @@ class CodingVerificationHook(
         }
         if (command.isBlank()) return
         val exitCode = out?.int("exit_code") ?: out?.int("exitCode")
-        val passed = event.status == ItemStatus.COMPLETED && out?.bool("ok") != false && (exitCode == null || exitCode == 0)
+        val commandSucceeded = out?.bool("command_succeeded")
+        val exitReliable = out?.bool("exit_status_reliable") != false
+        val passed = event.status == ItemStatus.COMPLETED && out?.bool("ok") != false && commandSucceeded != false && (exitCode == null || exitCode == 0)
+        if (passed && !exitReliable) return
+        if (!passed && isInvalidVerificationInvocation(exitCode, out)) return
         ledger.recordVerificationCheck(event.round, event.callId, command, passed, exitCode, recordedAtEpochMillis = event.recordedAtEpochMillis)
     }
 
     private fun recordProcessTermination(event: ToolOutcomeEvent, args: JsonObject?, out: JsonObject?, requireExplicit: Boolean) {
-        recordShellMutationsIfPresent(event, out)
+        val explicitMutated = hasExplicitShellMutation(out)
+        if (explicitMutated) recordShellMutations(event, out)
         val procId = args?.str("session_id") ?: args?.str("process_id") ?: out?.str("session_id") ?: out?.str("process_id") ?: return
         val errorCode = event.errorCode ?: out?.str("code")
         if (errorCode in NON_RUNNING_PROCESS_ERRORS) return
+        val tracked = ledger.activeProcess(procId)
         val exitCode = out?.int("exit_code") ?: out?.int("exitCode")
+        val verified = isProcessTerminationVerified(event.status, errorCode, out, exitCode, requireExplicit, ledger.hasUnverifiedKill(procId))
+        if (requireExplicit || verified) ledger.recordProcessTerminated(procId, exitCode, terminationVerified = verified)
+        if (!requireExplicit && verified && !explicitMutated && tracked != null && exitCode != null && tracked.command.isNotBlank()) {
+            recordPolledProcessVerification(event, out, tracked, exitCode)
+        }
+    }
+
+    private fun isProcessTerminationVerified(
+        status: ItemStatus,
+        errorCode: String?,
+        out: JsonObject?,
+        exitCode: Int?,
+        requireExplicit: Boolean,
+        priorUnverifiedKill: Boolean,
+    ): Boolean {
+        if (status != ItemStatus.COMPLETED || errorCode == "TERMINATION_UNVERIFIED") return false
         val statusText = out?.str("status")?.lowercase()
+        val runningFlag = out?.bool("running")
+        if (!requireExplicit && !priorUnverifiedKill && statusText == "exited" && runningFlag == false && exitCode != null) {
+            return true
+        }
         val explicitFlag = out?.bool("terminationVerified") ?: out?.bool("termination_verified")
-        val priorUnverifiedKill = ledger.hasUnverifiedKill(procId)
-        val verified = event.status == ItemStatus.COMPLETED &&
-            errorCode != "TERMINATION_UNVERIFIED" &&
-            explicitFlag != false &&
-            if (priorUnverifiedKill) {
-                explicitFlag == true
-            } else {
-                explicitFlag == true ||
-                    out?.bool("terminated") == true ||
-                    out?.bool("running") == false ||
-                    statusText in TERMINAL_PROCESS_STATES
-            }
-        if (requireExplicit || verified) {
-            ledger.recordProcessTerminated(procId, exitCode, terminationVerified = verified)
+        if (explicitFlag == false) return false
+        if (priorUnverifiedKill) return explicitFlag == true
+        return explicitFlag == true || out?.bool("terminated") == true || runningFlag == false || statusText in TERMINAL_PROCESS_STATES
+    }
+
+    private fun recordPolledProcessVerification(
+        event: ToolOutcomeEvent,
+        out: JsonObject?,
+        tracked: BackgroundProcessRecord,
+        exitCode: Int,
+    ) {
+        val exitReliable = out?.bool("exit_status_reliable") != false
+        val passed = out?.bool("command_succeeded") != false && exitCode == 0
+        if (!passed && isInvalidVerificationInvocation(exitCode, out)) return
+        if (!passed || exitReliable) {
+            ledger.recordVerificationCheck(
+                round = event.round,
+                callId = event.callId,
+                command = tracked.command,
+                passed = passed,
+                exitCode = exitCode,
+                startedAtMutationSeq = tracked.startedAtMutationSeq,
+                recordedAtEpochMillis = event.recordedAtEpochMillis,
+            )
+        }
+    }
+
+    private fun isInvalidVerificationInvocation(exitCode: Int?, out: JsonObject?): Boolean {
+        if (exitCode == 127) return true
+        if (exitCode != 2 && exitCode != 4) return false
+        val combined = buildString {
+            out?.str("stderr")?.let { append(it).append('\n') }
+            out?.str("stderr_tail")?.let { append(it).append('\n') }
+            out?.str("stdout")?.let { append(it).append('\n') }
+            out?.str("stdout_tail")?.let { append(it) }
+        }.lowercase()
+        if (combined.isBlank()) return false
+        if (REAL_TEST_FAILURE_MARKERS.any { it in combined }) return false
+        return if (exitCode == 4) {
+            PYTEST_USAGE_MISSING_MARKERS.any { it in combined }
+        } else {
+            INVALID_TARGET_EXIT2_MARKERS.any { it in combined }
         }
     }
 
     private fun hasExplicitShellMutation(out: JsonObject?): Boolean {
+        val sourceFlag = out?.bool("source_mutated") ?: out?.bool("sourceMutated")
+        if (sourceFlag == false) return false
         val paths = out?.strList("mutatedPaths").orEmpty().ifEmpty { out?.strList("mutated_files").orEmpty() }
+        if (paths.isNotEmpty()) return VerificationScopeMatcher.hasNonEphemeralPath(paths)
         val flag = out?.bool("workspace_mutated") ?: out?.bool("workspaceMutated")
-        return paths.isNotEmpty() || flag == true
+        return sourceFlag == true || flag == true
     }
 
     private fun isUnobservedMutatingShell(command: String, out: JsonObject?): Boolean {
@@ -197,10 +263,6 @@ class CodingVerificationHook(
     private fun recordShellMutations(event: ToolOutcomeEvent, out: JsonObject?) {
         val mutatedPaths = out?.strList("mutatedPaths").orEmpty().ifEmpty { out?.strList("mutated_files").orEmpty() }
         ledger.recordShellWorkspaceMutation(event.round, event.callId, mutatedPaths, event.toolName, event.recordedAtEpochMillis)
-    }
-
-    private fun recordShellMutationsIfPresent(event: ToolOutcomeEvent, out: JsonObject?) {
-        if (hasExplicitShellMutation(out)) recordShellMutations(event, out)
     }
 
     private fun buildReserveSuffix(remainingMillis: Long, evidence: ExecutionEvidenceSnapshot): String {
@@ -223,6 +285,16 @@ class CodingVerificationHook(
         private val STDIN_PROCESS_TOOLS = setOf("write_stdin", "send_stdin")
         private val TERMINAL_PROCESS_STATES = setOf("exited", "terminated", "killed", "completed", "stopped")
         private val NON_RUNNING_PROCESS_ERRORS = setOf("APPROVAL_DENIED", "INVALID_ARGUMENT", "NOT_FOUND", "SESSION_NOT_FOUND")
+        private val REAL_TEST_FAILURE_MARKERS = listOf(
+            "assertionerror", "segmentation fault", "fatal error:", "test failed", "failures:", "failed (",
+        )
+        private val INVALID_TARGET_EXIT2_MARKERS = listOf(
+            "no rule to make target", "can't cd to", "no such file or directory", "does not exist", "unknown option",
+            "unrecognized option", "invalid option", "illegal option", "bad substitution", "syntax error",
+        )
+        private val PYTEST_USAGE_MISSING_MARKERS = listOf(
+            "file or directory not found", "unrecognized arguments", "no such file or directory",
+        )
 
         /** Creates a fresh, turn-isolated [CodingVerificationHook] backed by a dedicated [ExecutionEvidenceLedger]. */
         fun forTurn(

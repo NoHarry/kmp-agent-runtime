@@ -13,7 +13,10 @@ import cc.noharry.agent.appserver.config.ProfileConfigStore
 import cc.noharry.agent.appserver.config.ServerConfigSnapshot
 import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
 import cc.noharry.agent.appserver.plugin.PluginKernel
+import cc.noharry.agent.kit.coding.CodingVerificationHook
+import cc.noharry.agent.kit.compaction.TieredCompactionStrategy
 import cc.noharry.agent.kit.swarm.SwarmToolProvider
+import cc.noharry.agent.models.ModelContextWindowCatalog
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.CompletionHook
 import cc.noharry.agent.session.ContextContributor
@@ -74,6 +77,7 @@ internal class TurnEnvironmentFactory(
     private val defaultMaxRounds: Int? = null,
     private val defaultMaxToolCallsPerTurn: Int? = null,
     private val defaultReasoningEffort: String? = null,
+    private val staticMaxHistoryChars: Int? = null,
 ) {
     /** Default [ModelClient] passed to `RuntimeConfig`; all admitted turns override via [TurnExecutionBinding.modelClient]. */
     val fallbackModelClient: ModelClient = object : ModelClient {
@@ -115,14 +119,17 @@ internal class TurnEnvironmentFactory(
         val effectiveRequired = staticRequiredProviderIds.filterTo(LinkedHashSet()) {
             PermissionIntersector.isProviderPermitted(effectivePolicy, it)
         }
+        val (perTurnHookFactory, turnCompaction) = bindTurnHooksAndCompaction(pluginCaps, resolved.client, resolved.modelRef)
+        val effectiveMaxHistoryChars = staticMaxHistoryChars ?: resolveModelHistoryChars(resolved.modelRef.providerId, resolved.modelRef.modelId)
         val binding = TurnExecutionBinding(
             modelClient = resolved.client, modelRef = resolved.modelRef, providerConcurrency = resolved.providerConcurrency.takeIf { it > 0 },
             toolProviders = permittedProviders, providerTrustLevels = trustLevels,
             toolPolicyEvaluator = buildPolicyEvaluator(effectivePolicy),
             maxRounds = maxRounds ?: defaultMaxRounds, deadlineMillis = deadlineMillis, deadlineEpochMillis = deadlineEpochMillis,
             contextContributors = staticContributors + pluginCaps.contextContributors + extraContextContributors,
-            completionHookFactory = { staticCompletionHooks + pluginCaps.completionHooks + pluginCaps.completionHookFactories.map { it() } },
-            compactionStrategy = pluginCaps.compactionStrategy ?: staticCompaction,
+            completionHookFactory = perTurnHookFactory,
+            compactionStrategy = turnCompaction,
+            maxHistoryChars = effectiveMaxHistoryChars,
             turnLifecycleHook = bridgeTurnLifecycleHooks(hostLifecycleHooks + pluginCaps.turnLifecycleHooks),
             requestId = requestId, maxToolCallsPerTurn = maxToolCallsPerTurn ?: defaultMaxToolCallsPerTurn,
             reasoningEffort = effectiveEffort, requiredProviderIds = effectiveRequired,
@@ -131,6 +138,34 @@ internal class TurnEnvironmentFactory(
         val options = TurnOptions(turnId = null, model = resolved.modelRef, approvalPolicy = effectivePolicy.approvalPolicy, userReachable = effectivePolicy.interactive)
         return TurnEnvironment(snap.revision, resolved.canonicalEndpoint, resolved.modelRef, effectivePolicy, options, binding)
     }
+
+    private fun bindTurnHooksAndCompaction(
+        pluginCaps: cc.noharry.agent.appserver.plugin.ComposedPluginCapabilities,
+        modelClient: ModelClient,
+        modelRef: ModelRef,
+    ): Pair<() -> List<CompletionHook>, CompactionStrategy?> {
+        var turnHooks: List<CompletionHook> = emptyList()
+        val factory: () -> List<CompletionHook> = {
+            (staticCompletionHooks + pluginCaps.completionHooks + pluginCaps.completionHookFactories.map { it() })
+                .also { turnHooks = it }
+        }
+        val base = pluginCaps.compactionStrategy ?: staticCompaction
+        val compaction = if (base is TieredCompactionStrategy) {
+            base
+                .withTurnEvidenceProvider {
+                    turnHooks.filterIsInstance<CodingVerificationHook>().firstOrNull()?.evidenceSnapshot()
+                }
+                .withModelClient(modelClient, modelRef)
+        } else {
+            base
+        }
+        return factory to compaction
+    }
+
+    private fun resolveModelHistoryChars(providerId: String, modelId: String): Int? =
+        ModelContextWindowCatalog.resolve(providerId, modelId)?.let { ctx ->
+            ModelContextWindowCatalog.recommendedHistoryChars(ctx)
+        }
 
     private fun resolveTrustLevels(
         pluginCaps: cc.noharry.agent.appserver.plugin.ComposedPluginCapabilities,

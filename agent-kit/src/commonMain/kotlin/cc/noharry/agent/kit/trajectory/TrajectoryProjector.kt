@@ -73,6 +73,14 @@ class TrajectoryProjector(
             failed = state.subagentFailed, cancelled = state.subagentCancelled,
             totalInputTokens = state.subagentInputTokens, totalOutputTokens = state.subagentOutputTokens,
         )
+        val compaction = TrajectoryCompactionSummary(
+            checkpointCount = state.compactionCheckpointCount,
+            modes = state.compactionModes.toMap(),
+            totalBeforeChars = state.compactionBeforeChars,
+            totalAfterChars = state.compactionAfterChars,
+            summarizerInputTokens = state.compactionSummarizerInputTokens,
+            summarizerOutputTokens = state.compactionSummarizerOutputTokens,
+        )
         return TrajectorySessionView(
             treeId = treeId.value, streamId = streamId.value, sessionId = sessionId.value,
             title = state.title, workspaceId = state.workspaceId, headSeq = state.headSeq,
@@ -81,7 +89,7 @@ class TrajectoryProjector(
             createdAtEpochMillis = summary?.createdAtEpochMillis?.takeIf { it > 0L } ?: state.createdAt,
             updatedAtEpochMillis = summary?.updatedAtEpochMillis?.takeIf { it > 0L } ?: state.updatedAt,
             modelId = state.modelId, modelProvider = state.modelProvider,
-            subagents = subagents, forensics = buildForensics(state), toolUnionMillis = unionDuration(state.toolIntervals),
+            subagents = subagents, compaction = compaction, forensics = buildForensics(state), toolUnionMillis = unionDuration(state.toolIntervals),
         )
     }
 
@@ -98,6 +106,7 @@ class TrajectoryProjector(
                 if (state.workspaceId == null) state.workspaceId = obj.str("workspaceId")
             }
             "v2.turn.started" -> applyTurnStarted(state, obj, ev)
+            "v2.compaction.checkpoint" -> applyCompactionCheckpoint(state, obj)
             "v2.model.request" -> applyModelRequest(state, obj, ev)
             "v2.assistant.message" -> turnFor(state, obj, ev)?.let { it.inToolBatch = false; it.assistantMessageCount += 1 }
             "v2.tool.started" -> applyToolStarted(state, obj, ev)
@@ -116,6 +125,18 @@ class TrajectoryProjector(
         val turn = state.getOrCreateTurn(turnId, ev.seq, ev.recordedAtEpochMillis)
         turn.spanId = obj.str("spanId") ?: ev.spanId
         turn.inputPreview = preview(obj.str("inputText").orEmpty())
+    }
+
+    private fun applyCompactionCheckpoint(state: SessionFoldState, obj: JsonObject) {
+        state.compactionCheckpointCount += 1
+        val mode = obj.str("mode") ?: "COMPACTED"
+        state.compactionModes[mode] = (state.compactionModes[mode] ?: 0) + 1
+        state.compactionBeforeChars += (obj.int("beforeChars") ?: 0).coerceAtLeast(0)
+        state.compactionAfterChars += (obj.int("afterChars") ?: 0).coerceAtLeast(0)
+        parseUsage(obj["summarizerUsage"] as? JsonObject)?.let { u ->
+            state.compactionSummarizerInputTokens += u.inputTokens
+            state.compactionSummarizerOutputTokens += u.outputTokens
+        }
     }
 
     private fun applyModelRequest(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
@@ -153,6 +174,7 @@ class TrajectoryProjector(
         val argsRaw = obj.str("argumentsJson").orEmpty()
         if (!turn.inToolBatch) { turn.toolBatchCount += 1; turn.inToolBatch = true }
         state.toolCounts[shortName] = (state.toolCounts[shortName] ?: 0) + 1
+        if ((obj.int("aliasRemapped") ?: 0) > 0) state.aliasRemappedCalls += 1
         if (shortName == "search_tools") state.searchToolsCalls += 1 else if (rawName.startsWith("mcp__")) state.businessToolCalls += 1
         if (shortName == "poll_process") state.pollCalls += 1
         if (shortName in FOLLOWUP_PROCESS_TOOLS) parseObject(argsRaw)?.str("session_id")?.let { state.followedUpSessions += it }
@@ -182,8 +204,14 @@ class TrajectoryProjector(
         tool.status = obj.str("status") ?: "COMPLETED"; tool.errorCode = errorCode; tool.outputPreview = preview(output)
         if (ev.recordedAtEpochMillis >= tool.startedAt) state.toolIntervals += (tool.startedAt to ev.recordedAtEpochMillis)
         if (errorCode != null) state.errorClasses[errorCode] = (state.errorClasses[errorCode] ?: 0) + 1
-        if (errorCode == "SCHEMA_VALIDATION_FAILED" || "SCHEMA_VALIDATION_FAILED" in output) {
+        val outputErrCode = parseObject(output)?.str("code")
+        val isSchemaErr = errorCode in SCHEMA_ERROR_CODES || outputErrCode in SCHEMA_ERROR_CODES ||
+            "SCHEMA_VALIDATION_FAILED" in output
+        if (isSchemaErr) {
             tool.schemaError = true; state.schemaErrors += 1
+            if (outputErrCode != null && outputErrCode != errorCode) {
+                state.errorClasses[outputErrCode] = (state.errorClasses[outputErrCode] ?: 0) + 1
+            }
             state.findings += TrajectoryForensicFinding("SCHEMA_ERROR", ev.seq, output.take(140))
         }
         if (shortName in SHELL_TOOL_NAMES && (""""status":"running"""" in output || """"status": "running"""" in output)) {
@@ -215,8 +243,13 @@ class TrajectoryProjector(
 
     private fun applyNotice(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
         state.loopNoticeCount += 1
-        val kind = obj.str("kind")
-        if (kind == "RETRY") state.retryCount += 1
+        val kind = obj.str("kind") ?: "UNKNOWN"
+        state.noticeCountsByKind[kind] = (state.noticeCountsByKind[kind] ?: 0) + 1
+        if (kind == "RETRY") {
+            state.retryCount += 1
+            state.completionChallenges += 1
+        }
+        if (kind == "BUDGET_LOW") state.budgetLowNotices += 1
         if (kind == "COMPACTION") {
             val turn = turnFor(state, obj, ev)
             if (turn == null || turn.explicitModelRounds !in turn.compactedRounds) state.compactionCount += 1
@@ -276,6 +309,7 @@ class TrajectoryProjector(
             state.compactionCount, state.retryCount, state.loopNoticeCount, state.earlyYields, state.pollCalls,
             unpolled, state.schemaErrors, state.phantomPaths, state.redundantCd, state.searchToolsCalls,
             state.businessToolCalls, state.toolCounts.toMap(), state.errorClasses.toMap(), findings,
+            state.noticeCountsByKind.toMap(), state.completionChallenges, state.budgetLowNotices, state.aliasRemappedCalls,
         )
     }
 
@@ -295,6 +329,7 @@ class TrajectoryProjector(
         private val SHELL_TOOL_NAMES = setOf("exec_command", "run_command", "shell", "bash")
         private val FOLLOWUP_PROCESS_TOOLS = setOf("poll_process", "write_stdin", "kill_process")
         private val FILE_READ_TOOLS = setOf("list_dir", "read_file", "grep", "glob")
+        private val SCHEMA_ERROR_CODES = setOf("SCHEMA_VALIDATION_FAILED", "INVALID_ARGUMENT", "PATCH_SYNTAX_ERROR")
         private val PHANTOM_RE = Regex(""""(?:path|dir)"\s*:\s*"/(?:context|sessions|mcp|\.agents)(?:/|")""")
         private val REDUNDANT_CD_RE = Regex("""^\s*cd\s+(?:/workspace|/app|\.)(?:\s*&&|\s*;)""")
     }

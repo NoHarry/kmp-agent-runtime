@@ -44,8 +44,9 @@ internal fun openAiResponsesRequest(
     body = buildJsonObject {
         val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
         val options = request.modelRef.providerOptions(OPENAI_PROVIDER_NAME, model, effectiveEffort)
+        val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
         put("model", model)
-        (maxOutputTokens ?: modelOutputTokenLimit(model))?.let { put("max_output_tokens", it) }
+        (effectiveMaxOut ?: modelOutputTokenLimit(model))?.let { put("max_output_tokens", it) }
         put("stream", stream)
         put("tool_choice", request.openAiResponsesToolChoice())
         put("parallel_tool_calls", true)
@@ -70,7 +71,8 @@ internal fun openAiResponsesWireProfile(
     maxOutputTokens: Int?,
     reasoningEffort: String? = null,
 ): String {
-    val limit = (maxOutputTokens ?: modelOutputTokenLimit(model))?.toString() ?: "none"
+    val effectiveMaxOut = request.maxOutputTokens?.takeIf { it > 0 } ?: maxOutputTokens
+    val limit = (effectiveMaxOut ?: modelOutputTokenLimit(model))?.toString() ?: "none"
     val effectiveEffort = request.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() } ?: reasoningEffort
     val variant = buildJsonObject { putResponsesVariant(request.modelRef.providerOptions(OPENAI_PROVIDER_NAME, model, effectiveEffort), baseUrl) }
     return "openai-responses model=$model max_output_tokens=$limit search=${wireSearch(serverSideSearch, searchCapability)} " +
