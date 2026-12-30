@@ -132,7 +132,7 @@ internal suspend fun streamProviderRequest(
 
 internal fun requireProviderSuccess(provider: String, response: HttpResponse) {
     if (response.statusCode !in 200..299) {
-        throw providerHttpFailure(provider, response.statusCode, response.body)
+        throw providerHttpFailure(provider, response.statusCode, response.body, response.headers)
     }
 }
 
@@ -184,11 +184,15 @@ internal suspend fun streamText(events: Flow<HttpEvent>): String {
 internal suspend fun providerStreamText(provider: String, events: Flow<HttpEvent>): String =
     try {
         var failureStatus: Int? = null
+        var failureHeaders: Map<String, List<String>> = emptyMap()
         val output = Buffer()
         events.collect { event ->
             when (event) {
                 is HttpEvent.Response -> {
-                    if (event.statusCode !in 200..299) failureStatus = event.statusCode
+                    if (event.statusCode !in 200..299) {
+                        failureStatus = event.statusCode
+                        failureHeaders = event.headers
+                    }
                 }
                 is HttpEvent.Data -> if (failureStatus == null) {
                     output.write(event.bytes)
@@ -198,7 +202,7 @@ internal suspend fun providerStreamText(provider: String, events: Flow<HttpEvent
                 HttpEvent.Done -> Unit
             }
         }
-        failureStatus?.let { throw providerHttpFailure(provider, it, output.readByteArray()) }
+        failureStatus?.let { throw providerHttpFailure(provider, it, output.readByteArray(), failureHeaders) }
         output.readUtf8()
     } catch (error: CancellationException) {
         throw error
@@ -224,10 +228,14 @@ internal fun providerSseEvents(
     val parser = ProviderSseParser(includeEmptyNamedEvents)
     val failureBody = Buffer()
     var failureStatus: Int? = null
+    var failureHeaders: Map<String, List<String>> = emptyMap()
     try {
         events.collect { event ->
             when (event) {
-                is HttpEvent.Response -> if (event.statusCode !in 200..299) failureStatus = event.statusCode
+                is HttpEvent.Response -> if (event.statusCode !in 200..299) {
+                    failureStatus = event.statusCode
+                    failureHeaders = event.headers
+                }
                 is HttpEvent.Data -> if (failureStatus == null) {
                     parser.feed(event.bytes) { emit(it) }
                 } else {
@@ -236,7 +244,7 @@ internal fun providerSseEvents(
                 HttpEvent.Done -> Unit
             }
         }
-        failureStatus?.let { throw providerHttpFailure(provider, it, failureBody.readByteArray()) }
+        failureStatus?.let { throw providerHttpFailure(provider, it, failureBody.readByteArray(), failureHeaders) }
         parser.finish { emit(it) }
     } catch (error: CancellationException) {
         throw error

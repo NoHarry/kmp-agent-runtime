@@ -4,13 +4,16 @@ package cc.noharry.agent.kit.compaction
 
 import cc.noharry.agent.Usage
 import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.model.ModelClientException
 import cc.noharry.agent.spi.model.ModelEvent
 import cc.noharry.agent.spi.model.ModelMessage
 import cc.noharry.agent.spi.model.ModelRef
 import cc.noharry.agent.spi.model.ModelRequest
+import cc.noharry.agent.spi.reliability.RuntimeErrorCode
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class LlmSummaryOutput(
@@ -26,9 +29,10 @@ internal data class LlmSummaryOutput(
 internal class LlmCompactionSummarizer(
     private val modelClient: ModelClient,
     private val modelRef: ModelRef? = null,
-    private val timeoutMillis: Long = 25_000L,
+    private val timeoutMillis: Long = 120_000L,
     private val maxInputChars: Int = 64_000,
     private val maxConsecutiveFailures: Int = 3,
+    private val retryDelayMillis: Long = 500L,
 ) {
     private val consecutiveFailures = AtomicInt(0)
 
@@ -44,7 +48,9 @@ internal class LlmCompactionSummarizer(
 
         val effectiveInputChars = maxOf(maxInputChars, inputBudgetCharsOverride ?: maxInputChars)
         val userPrompt = buildSummarizerInput(objective, priorSummary, compactedMessages, maxSummaryUtf8Bytes, effectiveInputChars)
-        val summaryMaxOutputTokens = (maxSummaryUtf8Bytes / 2).coerceIn(1_024, 4_096)
+        // Always-thinking models and relays that keep reasoning on count reasoning tokens against max_tokens;
+        // provide generous headroom so reasoning never starves text output while the prompt + byte enforcer cap text length.
+        val summaryMaxOutputTokens = maxSummaryUtf8Bytes.coerceIn(4_096, 16_384)
         val req = ModelRequest(
             messages = listOf(
                 ModelMessage(role = "system", content = FRONTIER_HANDOFF_SYSTEM_PROMPT),
@@ -56,7 +62,7 @@ internal class LlmCompactionSummarizer(
             maxOutputTokens = summaryMaxOutputTokens,
         )
         return try {
-            val result = withTimeoutOrNull(timeoutMillis) { collectSummary(req) }
+            val result = withTimeoutOrNull(timeoutMillis) { collectSummaryWithRetry(req) }
             if (result != null && result.body.isNotBlank()) {
                 consecutiveFailures.store(0)
                 result
@@ -71,6 +77,29 @@ internal class LlmCompactionSummarizer(
             null
         }
     }
+
+    private suspend fun collectSummaryWithRetry(request: ModelRequest): LlmSummaryOutput {
+        var attempt = 0
+        while (true) {
+            try {
+                return collectSummary(request)
+            } catch (error: ModelClientException) {
+                if (!isTransientSummarizerError(error) || attempt >= MAX_SUMMARIZER_RETRIES) throw error
+                attempt += 1
+                val waitMs = summarizerBackoffMillis(error.code, attempt)
+                if (waitMs > 0L) delay(waitMs)
+            }
+        }
+    }
+
+    private fun summarizerBackoffMillis(code: RuntimeErrorCode, attempt: Int): Long {
+        if (retryDelayMillis <= 0L) return 0L
+        val mult = if (code == RuntimeErrorCode.PROVIDER_SERVER_ERROR || code == RuntimeErrorCode.PROVIDER_RATE_LIMITED) 2L else 1L
+        return (retryDelayMillis * mult * attempt).coerceAtMost(MAX_SUMMARIZER_BACKOFF_MILLIS)
+    }
+
+    private fun isTransientSummarizerError(error: ModelClientException): Boolean =
+        error.recoverable && error.code in TRANSIENT_SUMMARIZER_CODES
 
     private suspend fun collectSummary(request: ModelRequest): LlmSummaryOutput {
         val text = StringBuilder()
@@ -155,6 +184,15 @@ internal class LlmCompactionSummarizer(
     }
 
     companion object {
+        private const val MAX_SUMMARIZER_RETRIES: Int = 2
+        private const val MAX_SUMMARIZER_BACKOFF_MILLIS: Long = 10_000L
+        private val TRANSIENT_SUMMARIZER_CODES = setOf(
+            RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED,
+            RuntimeErrorCode.PROVIDER_RATE_LIMITED,
+            RuntimeErrorCode.PROVIDER_SERVER_ERROR,
+            RuntimeErrorCode.PROVIDER_TIMEOUT,
+        )
+
         private val FRONTIER_HANDOFF_SYSTEM_PROMPT = """
             You are a lossless context compaction engine for an autonomous agent.
             Compress the provided conversation history into a concise, structured handoff checkpoint so the agent can continue seamlessly without losing any actionable fact.

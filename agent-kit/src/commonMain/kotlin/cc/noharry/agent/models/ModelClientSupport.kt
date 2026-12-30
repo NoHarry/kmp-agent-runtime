@@ -1,5 +1,7 @@
 package cc.noharry.agent.models
 
+import cc.noharry.agent.model.formatRetryAfterHint
+import cc.noharry.agent.model.formatTransportCause
 import cc.noharry.agent.spi.model.ModelClientException
 import cc.noharry.agent.spi.reliability.RuntimeErrorCode
 import cc.noharry.agent.transport.HttpEvent
@@ -105,11 +107,15 @@ internal fun streamChecked(
         return@flow
     }
     var status = 0
+    var headers: Map<String, List<String>> = emptyMap()
     val error = ByteArray(MAX_ERROR_CHARS)
     var size = 0
     transport.stream(request).collect { event ->
         when (event) {
-            is HttpEvent.Response -> status = event.statusCode
+            is HttpEvent.Response -> {
+                status = event.statusCode
+                headers = event.headers
+            }
             is HttpEvent.Data -> {
                 if (status == 0 || status in 200..299) {
                     emit(event.bytes)
@@ -123,12 +129,12 @@ internal fun streamChecked(
         }
     }
     if (status != 0 && status !in 200..299) {
-        throw httpFailureException(provider, status, error.decodeToString(0, size))
+        throw httpFailureException(provider, status, error.decodeToString(0, size), headers)
     }
 }.catch { failure ->
     if (failure is CancellationException || failure is ModelClientException) throw failure
     currentCoroutineContext().ensureActive()
-    throw ModelClientException(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, true, "$provider stream failed.", failure)
+    throw ModelClientException(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, true, "$provider stream failed.${formatTransportCause(failure)}", failure)
 }
 
 internal fun streamSsePayloads(
@@ -152,16 +158,22 @@ internal suspend fun executeChecked(
         throw c
     } catch (e: Throwable) {
         currentCoroutineContext().ensureActive()
-        throw ModelClientException(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, true, "$provider request failed: ${e.message}", e)
+        throw ModelClientException(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, true, "$provider request failed.${formatTransportCause(e)}", e)
     }
     if (response.statusCode !in 200..299) {
-        throw httpFailureException(provider, response.statusCode, response.body.decodeToString())
+        throw httpFailureException(provider, response.statusCode, response.body.decodeToString(), response.headers)
     }
     return response
 }
 
-internal fun httpFailureException(provider: String, status: Int, rawBody: String): ModelClientException {
+internal fun httpFailureException(
+    provider: String,
+    status: Int,
+    rawBody: String,
+    headers: Map<String, List<String>> = emptyMap(),
+): ModelClientException {
     val snippet = rawBody.trim().take(MAX_ERROR_CHARS)
+    val retryHint = formatRetryAfterHint(headers)
     val (code, recoverable) = when {
         status == 401 || status == 403 -> RuntimeErrorCode.PROVIDER_AUTH_FAILED to false
         status == 402 -> RuntimeErrorCode.PROVIDER_QUOTA_EXCEEDED to false
@@ -173,7 +185,7 @@ internal fun httpFailureException(provider: String, status: Int, rawBody: String
             snippet.contains("too many tokens", ignoreCase = true) -> RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED to false
         else -> RuntimeErrorCode.PROVIDER_HTTP_ERROR to false
     }
-    return ModelClientException(code, recoverable, "$provider HTTP $status: $snippet")
+    return ModelClientException(code, recoverable, "$provider HTTP $status.$retryHint $snippet".trim())
 }
 
 @OptIn(ExperimentalEncodingApi::class)

@@ -8,14 +8,36 @@ internal fun providerHttpFailure(
     provider: String,
     statusCode: Int,
     body: ByteArray = ByteArray(0),
+    headers: Map<String, List<String>> = emptyMap(),
 ): ModelClientException {
     val preview = body.providerErrorPreview()
     val detail = preview.takeIf { it.isNotBlank() }?.let { " Response: $it" }.orEmpty()
+    val retryHint = formatRetryAfterHint(headers)
     return ModelClientException(
         code = providerHttpErrorCode(statusCode, preview),
         recoverable = providerHttpRecoverable(statusCode),
-        message = "$provider provider HTTP $statusCode.$detail",
+        message = "$provider provider HTTP $statusCode.$retryHint$detail",
     )
+}
+
+internal fun formatRetryAfterHint(headers: Map<String, List<String>>): String {
+    val ms = parseRetryAfterHeaderMillis(headers) ?: return ""
+    return " Retry-After: ${ms}ms."
+}
+
+internal fun parseRetryAfterHeaderMillis(headers: Map<String, List<String>>): Long? {
+    if (headers.isEmpty()) return null
+    val msRaw = headers.entries.firstOrNull { it.key.equals("retry-after-ms", ignoreCase = true) }
+        ?.value?.firstOrNull()?.trim()
+    msRaw?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+        return it.toLong().coerceIn(MIN_RETRY_AFTER_HINT_MILLIS, MAX_RETRY_AFTER_HINT_MILLIS)
+    }
+    val secRaw = headers.entries.firstOrNull { it.key.equals("retry-after", ignoreCase = true) }
+        ?.value?.firstOrNull()?.trim()
+    secRaw?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+        return (it * 1_000.0).toLong().coerceIn(MIN_RETRY_AFTER_HINT_MILLIS, MAX_RETRY_AFTER_HINT_MILLIS)
+    }
+    return null
 }
 
 /** A provider can report an error inside a successful HTTP exchange, including mid-stream. */
@@ -35,9 +57,30 @@ internal fun providerTransportFailure(provider: String, cause: Throwable): Model
     ModelClientException(
         code = RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED,
         recoverable = true,
-        message = "$provider provider transport failed.",
+        message = "$provider provider transport failed." + formatTransportCause(cause),
         cause = cause,
     )
+
+internal fun formatTransportCause(cause: Throwable): String {
+    val type = cause::class.simpleName?.takeIf { it.isNotBlank() }
+    val detail = cause.message
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.joinToString(" ")
+        ?.redactProviderSecrets()
+        ?.takeIf { it.isNotBlank() }
+        ?.let { raw ->
+            if (raw.length <= TRANSPORT_CAUSE_PREVIEW_CHARS) raw
+            else raw.take(TRANSPORT_CAUSE_PREVIEW_CHARS - PROVIDER_ERROR_TRUNCATION.length) + PROVIDER_ERROR_TRUNCATION
+        }
+    return when {
+        type != null && detail != null -> " ($type: $detail)"
+        type != null -> " ($type)"
+        detail != null -> " ($detail)"
+        else -> ""
+    }
+}
 
 internal fun providerMalformedResponse(provider: String, cause: RuntimeException): ModelClientException =
     ModelClientException(
@@ -76,6 +119,7 @@ private fun providerHttpErrorCode(statusCode: Int, detail: String = ""): Runtime
         statusCode in setOf(400, 413, 422) && isContextWindowExceededDetail(detail) ->
             RuntimeErrorCode.PROVIDER_CONTEXT_WINDOW_EXCEEDED
         statusCode == 401 || statusCode == 403 -> RuntimeErrorCode.PROVIDER_AUTH_FAILED
+        statusCode == 408 || statusCode == 504 -> RuntimeErrorCode.PROVIDER_TIMEOUT
         statusCode == 429 -> RuntimeErrorCode.PROVIDER_RATE_LIMITED
         statusCode in 500..599 -> RuntimeErrorCode.PROVIDER_SERVER_ERROR
         else -> RuntimeErrorCode.PROVIDER_HTTP_ERROR
@@ -116,14 +160,22 @@ private fun String.redactProviderSecrets(): String {
     output = output.replace(API_KEY_FIELD) { match ->
         match.groupValues[1] + "<redacted>" + match.groupValues[3]
     }
+    output = output.replace(KEY_VALUE_SECRET) { match -> match.groupValues[1] + "<redacted>" }
     return output
 }
 
 private const val PROVIDER_ERROR_PREVIEW_CHARS = 512
+private const val TRANSPORT_CAUSE_PREVIEW_CHARS = 200
+private const val MIN_RETRY_AFTER_HINT_MILLIS = 500L
+private const val MAX_RETRY_AFTER_HINT_MILLIS = 60_000L
 private const val PROVIDER_ERROR_TRUNCATION = "..."
 private val SECRET_TOKEN = Regex("""sk-[A-Za-z0-9_-]{8,}""")
 private val BEARER_TOKEN = Regex("""(bearer\s+)[A-Za-z0-9._~+/=-]+""", RegexOption.IGNORE_CASE)
 private val API_KEY_FIELD = Regex("""("(?:api[_-]?key|token|secret)"\s*:\s*")([^"]+)(")""", RegexOption.IGNORE_CASE)
+private val KEY_VALUE_SECRET = Regex(
+    """(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|key)\s*[=:]\s*)([^\s,;'"&]+)""",
+    RegexOption.IGNORE_CASE,
+)
 private val CONTEXT_OVERFLOW_MARKERS = listOf(
     "context_length_exceeded",
     "maximum context length",

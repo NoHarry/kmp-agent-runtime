@@ -247,7 +247,8 @@ class TrajectoryProjector(
         state.noticeCountsByKind[kind] = (state.noticeCountsByKind[kind] ?: 0) + 1
         if (kind == "RETRY") {
             state.retryCount += 1
-            state.completionChallenges += 1
+            val msg = obj.str("message").orEmpty()
+            if (!msg.startsWith("Transient model failure (")) state.completionChallenges += 1
         }
         if (kind == "BUDGET_LOW") state.budgetLowNotices += 1
         if (kind == "COMPACTION") {

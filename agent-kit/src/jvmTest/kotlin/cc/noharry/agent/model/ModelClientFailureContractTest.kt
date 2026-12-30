@@ -96,18 +96,27 @@ class ModelClientFailureContractTest {
 
     @Test
     fun providerClientsClassifyTransportFailures() {
-        assertProviderCode(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED) {
-            openAi(transportError = IllegalStateException("socket secret=$API_KEY"))
-        }
-        assertProviderCode(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED) {
-            openAi(transportFailure = IOException("timeout secret=$API_KEY"))
-        }
-        assertProviderCode(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED) {
-            openAi(stream = true, streamError = IllegalStateException("socket secret=$API_KEY"))
-        }
-        assertProviderCode(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED) {
-            openAi(stream = true, streamFailure = IOException("stream timeout secret=$API_KEY"))
-        }
+        val e1 = captureProviderError { openAi(transportError = IllegalStateException("socket secret=$API_KEY")) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, e1.code)
+        assertTrue(e1.recoverable)
+        assertTrue("IllegalStateException" in e1.message)
+        assertTrue("socket" in e1.message)
+        assertFalse(API_KEY in e1.message)
+
+        val e2 = captureProviderError { openAi(transportFailure = IOException("timeout secret=$API_KEY")) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, e2.code)
+        assertTrue("IOException" in e2.message && "timeout" in e2.message)
+        assertFalse(API_KEY in e2.message)
+
+        val e3 = captureProviderError { openAi(stream = true, streamError = IllegalStateException("socket key=$API_KEY&x=1")) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, e3.code)
+        assertTrue("IllegalStateException" in e3.message)
+        assertFalse(API_KEY in e3.message)
+
+        val e4 = captureProviderError { openAi(stream = true, streamFailure = IOException("stream timeout secret=$API_KEY")) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TRANSPORT_FAILED, e4.code)
+        assertTrue("IOException" in e4.message && "stream timeout" in e4.message)
+        assertFalse(API_KEY in e4.message)
     }
 
     @Test
@@ -175,6 +184,31 @@ class ModelClientFailureContractTest {
         assertTrue(error.message.contains("invalid request"))
         assertFalse(error.message.contains(API_KEY))
     }
+
+    @Test
+    fun providerHttpFailurePreservesRetryAfterHeaderAndClassifiesTimeouts() {
+        val rateLimited = captureProviderError {
+            openAi(responseStatus = 429, responseHeaders = mapOf("Retry-After" to listOf("7")))
+        }
+        assertEquals(RuntimeErrorCode.PROVIDER_RATE_LIMITED, rateLimited.code)
+        assertTrue(rateLimited.recoverable)
+        assertTrue("Got: ${rateLimited.message}", "Retry-After: 7000ms." in rateLimited.message)
+
+        val streamOverloaded = captureProviderError {
+            anthropic(stream = true, streamStatus = 503, streamHeaders = mapOf("retry-after-ms" to listOf("3200")))
+        }
+        assertEquals(RuntimeErrorCode.PROVIDER_SERVER_ERROR, streamOverloaded.code)
+        assertTrue(streamOverloaded.recoverable)
+        assertTrue("Got: ${streamOverloaded.message}", "Retry-After: 3200ms." in streamOverloaded.message)
+
+        val timeout408 = captureProviderError { openAi(responseStatus = 408) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TIMEOUT, timeout408.code)
+        assertTrue(timeout408.recoverable)
+
+        val timeout504 = captureProviderError { anthropic(stream = true, streamStatus = 504) }
+        assertEquals(RuntimeErrorCode.PROVIDER_TIMEOUT, timeout504.code)
+        assertTrue(timeout504.recoverable)
+    }
 }
 
 private fun assertProviderCode(
@@ -218,10 +252,12 @@ private fun assertCancellation(createClient: () -> ModelClient) {
 
 private fun openAi(
     responseStatus: Int = 200,
+    responseHeaders: Map<String, List<String>> = emptyMap(),
     body: String = """{"choices":[{"message":{}}]}""",
     stream: Boolean = false,
     streamText: String = "",
     streamStatus: Int = 200,
+    streamHeaders: Map<String, List<String>> = emptyMap(),
     transportError: RuntimeException? = null,
     transportFailure: IOException? = null,
     streamError: RuntimeException? = null,
@@ -234,9 +270,11 @@ private fun openAi(
     stream = stream,
     transport = FailureTransport(
         responseStatus,
+        responseHeaders,
         body,
         streamText,
         streamStatus,
+        streamHeaders,
         transportError,
         transportFailure,
         streamError,
@@ -246,24 +284,28 @@ private fun openAi(
 
 private fun anthropic(
     responseStatus: Int = 200,
+    responseHeaders: Map<String, List<String>> = emptyMap(),
     body: String = """{"content":[]}""",
     stream: Boolean = false,
     streamText: String = "",
     streamStatus: Int = 200,
+    streamHeaders: Map<String, List<String>> = emptyMap(),
     apiKeyProvider: () -> String = ::apiKey,
 ): ModelClient = AnthropicModelClient(
     apiKeyProvider = apiKeyProvider,
     model = MODEL,
     baseUrl = BASE_URL,
     stream = stream,
-    transport = FailureTransport(responseStatus, body, streamText, streamStatus),
+    transport = FailureTransport(responseStatus, responseHeaders, body, streamText, streamStatus, streamHeaders),
 )
 
 private class FailureTransport(
     private val responseStatus: Int,
+    private val responseHeaders: Map<String, List<String>> = emptyMap(),
     private val body: String,
     private val streamText: String,
     private val streamStatus: Int = 200,
+    private val streamHeaders: Map<String, List<String>> = emptyMap(),
     private val transportError: RuntimeException? = null,
     private val transportFailure: IOException? = null,
     private val streamError: RuntimeException? = null,
@@ -272,7 +314,7 @@ private class FailureTransport(
     override fun stream(request: HttpRequest): Flow<HttpEvent> = flow {
         streamError?.let { throw it }
         streamFailure?.let { throw it }
-        emit(HttpEvent.Response(streamStatus))
+        emit(HttpEvent.Response(streamStatus, streamHeaders))
         emit(HttpEvent.Data(streamText.toByteArray(Charsets.UTF_8)))
         emit(HttpEvent.Done)
     }
@@ -280,7 +322,7 @@ private class FailureTransport(
     override suspend fun execute(request: HttpRequest): HttpResponse {
         transportError?.let { throw it }
         transportFailure?.let { throw it }
-        return HttpResponse(responseStatus, body = body.toByteArray(Charsets.UTF_8))
+        return HttpResponse(responseStatus, headers = responseHeaders, body = body.toByteArray(Charsets.UTF_8))
     }
 }
 

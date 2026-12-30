@@ -60,6 +60,7 @@ internal class TurnEffectExecutor(
 ) {
     private val waits = TurnWaitCoordinator(coordinator, emitBoth)
     private val batchExecutor = ToolBatchExecutor(this)
+    private val modelRetrier = ModelAttemptRetrier()
 
     suspend fun interpret(state: TurnState, effect: TurnEffect, exec: TurnExecCtx): InterpretResult? = when (effect) {
         is TurnEffect.RunModelRound -> InterpretResult(runModelRound(state, effect.round, effect.forceAggressiveCompaction, exec))
@@ -106,13 +107,22 @@ internal class TurnEffectExecutor(
             budgetOverrideChars = roundBudget, forceCompact = forceAggressiveCompaction,
         )
         recordModelRequest(state, round, assembled, exec)
-        val roundStartMs = coordinator.nowMillis()
-        val attemptId = if (forceAggressiveCompaction) "${state.turnId.value}:r$round:compact" else "${state.turnId.value}:r$round"
-        val bridge = TurnStreamBridge(
-            turnId = state.turnId, attemptId = attemptId,
-            redactor = coordinator.redactor, roundStartMillis = roundStartMs, nowMillis = coordinator.nowMillis,
-        ) { ev -> emitBoth(state.sessionId, exec.handle, ev) }
-        return collectModelAttempt(state, assembled.request, bridge, roundStartMs, exec)
+        val baseAttemptId = if (forceAggressiveCompaction) "${state.turnId.value}:r$round:compact" else "${state.turnId.value}:r$round"
+        return modelRetrier.executeWithRetry(
+            state = state,
+            round = round,
+            baseAttemptId = baseAttemptId,
+            exec = exec,
+            remainingMillis = waits::remainingMillis,
+            commitRetryNotice = { notice -> commitEvents(state, listOf(notice), DurabilityMode.NO_SYNC, exec) },
+        ) { attemptId ->
+            val roundStartMs = coordinator.nowMillis()
+            val bridge = TurnStreamBridge(
+                turnId = state.turnId, attemptId = attemptId,
+                redactor = coordinator.redactor, roundStartMillis = roundStartMs, nowMillis = coordinator.nowMillis,
+            ) { ev -> emitBoth(state.sessionId, exec.handle, ev) }
+            collectModelAttempt(state, assembled.request, bridge, roundStartMs, exec)
+        }
     }
 
     private fun calibrateCharBudget(baseBudget: Int, lastInputTokens: Int?, lastPromptChars: Int?): Int {

@@ -93,7 +93,7 @@ class TieredCompactionStrategy(
 
         val evidence = evidenceProvider?.invoke()
         val board = boardProvider?.invoke()
-        val layer2 = applyLayer2Compaction(microPruned, request.targetMaxChars, evidence, board)
+        val layer2 = applyLayer2Compaction(original, request.targetMaxChars, evidence, board)
         val stillOverBudget = CompactionSupport.estimateTotalChars(layer2.messages, config.imageCharEstimate) > request.targetMaxChars
 
         if (remoteProvider != null && (stillOverBudget || config.preferRemoteWhenAvailable)) {
@@ -222,11 +222,11 @@ class TieredCompactionStrategy(
         val (prefixGroups, rawTailGroups) = splitForBudget(groups, effectivePinned, hysteresisTarget)
         val rawTail = rawTailGroups.flatten()
         val maxTailChars = computeTailBudget(hysteresisTarget, effectivePinned, hasSummary = true)
-        val boundedTail = CompactionSupport.clipOversizedTail(rawTail, maxTailChars, config.imageCharEstimate)
+        val (boundedTail, tailFoldedOrClipped) = prepareRetainedTail(rawTail, maxTailChars)
         val compactedPrefix = buildList {
             if (!pinObjectiveSeparately && objective != null) add(objective)
             addAll(prefixGroups.flatten())
-            if (boundedTail != rawTail && llmSummarizer != null) addAll(rawTail)
+            if (tailFoldedOrClipped && (llmSummarizer != null || boundedTail.isEmpty())) addAll(rawTail)
         }
         val used = CompactionSupport.estimateTotalChars(boundedTail, config.imageCharEstimate) +
             (effectivePinned?.let { CompactionSupport.estimateMessageChars(it, config.imageCharEstimate) } ?: 0)
@@ -245,6 +245,16 @@ class TieredCompactionStrategy(
         val safe = if (CompactionSupport.hasBalancedToolPairs(assembled)) assembled
         else listOfNotNull(effectivePinned, summary.takeIf { it.isNotBlank() }?.let { ModelMessage(role = "user", content = it) })
         return CompactionResult(safe, compactedPrefix.size + if (priorSummary != null) 1 else 0, summary, mode, summarizerUsage)
+    }
+
+    private fun prepareRetainedTail(rawTail: List<ModelMessage>, maxTailChars: Int): Pair<List<ModelMessage>, Boolean> {
+        if (rawTail.isEmpty()) return emptyList<ModelMessage>() to false
+        val keepImages = selectRetainedImagePositions(rawTail, config.maxRetainedImages)
+        val imgCapped = rawTail.mapIndexed { idx, msg -> pruneMessageImages(idx, msg, keepImages) }
+        val stripped = imgCapped.map(CompactionSupport::stripRetainedTailReasoning)
+        val clipped = CompactionSupport.clipOversizedTail(stripped, maxTailChars, config.imageCharEstimate)
+        val fits = CompactionSupport.estimateTotalChars(clipped, config.imageCharEstimate) <= maxTailChars
+        return if (fits) clipped to (clipped != stripped) else emptyList<ModelMessage>() to true
     }
 
     private suspend fun produceLayer2Summary(
@@ -306,7 +316,10 @@ class TieredCompactionStrategy(
         var tailCount = 0
         var tailChars = 0
         for (i in groups.lastIndex downTo (groups.size - maxTailGroups)) {
-            val gChars = CompactionSupport.estimateTotalChars(groups[i], config.imageCharEstimate)
+            val gChars = CompactionSupport.estimateTotalChars(
+                groups[i].map(CompactionSupport::stripRetainedTailReasoning),
+                config.imageCharEstimate,
+            )
             if (tailCount > 0 && tailChars + gChars > maxTailChars) break
             tailCount += 1
             tailChars += gChars

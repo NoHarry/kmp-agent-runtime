@@ -41,7 +41,7 @@ data class TieredCompactionConfig(
     val microPruneMinReductionRatio: Double = 0.35,
     val targetBudgetRatio: Double = 0.65,
     val enableLlmSummary: Boolean = true,
-    val llmSummaryTimeoutMillis: Long = 60_000L,
+    val llmSummaryTimeoutMillis: Long = 120_000L,
     val llmMaxInputChars: Int = 64_000,
     val maxConsecutiveLlmFailures: Int = 3,
 ) {
@@ -151,23 +151,38 @@ internal object CompactionSupport {
         return "$head$marker$tail"
     }
 
-    /** Bounds oversized retained tail messages so they never evict the compaction checkpoint summary. */
+    /** Drops historical reasoning traces from Layer-2 retained tail messages once compaction resets prefix cache. */
+    fun stripRetainedTailReasoning(msg: ModelMessage): ModelMessage =
+        if (msg.reasoningContent == null && msg.thinkingSignature == null) msg
+        else msg.copy(reasoningContent = null, thinkingSignature = null)
+
+    /** Bounds oversized retained tail messages so they never evict or starve the compaction checkpoint summary. */
     fun clipOversizedTail(messages: List<ModelMessage>, maxTailChars: Int, imageCharEstimate: Int): List<ModelMessage> {
-        if (messages.isEmpty() || estimateTotalChars(messages, imageCharEstimate) <= maxTailChars) return messages
+        if (messages.isEmpty()) return messages
+        val normalized = messages.map(::stripRetainedTailReasoning)
+        if (estimateTotalChars(normalized, imageCharEstimate) <= maxTailChars) return normalized
         var remaining = maxTailChars.coerceAtLeast(128)
-        return messages.mapIndexed { idx, msg ->
-            val slotsLeft = (messages.size - idx).coerceAtLeast(1)
+        return normalized.mapIndexed { idx, msg ->
+            val slotsLeft = (normalized.size - idx).coerceAtLeast(1)
             val share = (remaining / slotsLeft).coerceAtLeast(64)
             val fixedOverhead = (msg.toolArgumentsJson?.length ?: 0) + (msg.images.size * imageCharEstimate)
             val textBudget = (share - fixedOverhead).coerceAtLeast(48)
-            val clipped = if (msg.content.length > textBudget) {
-                msg.copy(content = takeHeadTailWindow(msg.content, textBudget))
-            } else {
-                msg
-            }
+            val clipped = clipMessageTexts(msg, textBudget)
             remaining = (remaining - estimateMessageChars(clipped, imageCharEstimate)).coerceAtLeast(0)
             clipped
         }
+    }
+
+    private fun clipMessageTexts(msg: ModelMessage, textBudget: Int): ModelMessage {
+        val hasContent = msg.content.isNotEmpty()
+        val hasAssistant = msg.assistantText.isNotEmpty()
+        if (!hasContent && !hasAssistant) return msg
+        val contentBudget = if (hasAssistant) (textBudget / 2).coerceAtLeast(24) else textBudget
+        val assistantBudget = if (hasContent) (textBudget - contentBudget).coerceAtLeast(24) else textBudget
+        val newContent = if (msg.content.length > contentBudget) takeHeadTailWindow(msg.content, contentBudget) else msg.content
+        val newAssistant = if (msg.assistantText.length > assistantBudget) takeHeadTailWindow(msg.assistantText, assistantBudget) else msg.assistantText
+        return if (newContent == msg.content && newAssistant == msg.assistantText) msg
+        else msg.copy(content = newContent, assistantText = newAssistant)
     }
 
     /** Truncates [text] so its UTF-8 encoding is at most [maxBytes] without splitting surrogate pairs. */
