@@ -4,7 +4,7 @@ All notable changes are listed here. Starting with `1.0.0`, the core conversatio
 (`:agent-runtime`) are stable; Ring-2 extensions and model adapters (`:agent-kit`) carry `@ExperimentalAgentRuntimeApi`,
 and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protocol`) carry `@ExperimentalAppServerApi`.
 
-## 1.0.1 (2026-12-31)
+## 1.0.2 (2026-12-31)
 
 - **Tiered Compaction & Summarizer Hardening (`:agent-kit`).**
   - Fixed Layer-2 compaction tail summary starvation by stripping retained tail `reasoningContent`/`thinkingSignature`,
@@ -22,11 +22,12 @@ and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protoco
   - Preserved redacted cause class + detail in `PROVIDER_TRANSPORT_FAILED`, added `key=`/`secret=`/`token=` redaction,
     propagated `Retry-After` headers across streaming and non-streaming failures, and classified HTTP `408`/`504` as
     `PROVIDER_TIMEOUT`.
-- **Harness Efficiency, Workspace Tools & Android Use 2.0 Hardening (`:agent-runtime`, `:agent-kit`).**
+- **Harness Efficiency, Deterministic VFS Search, Workspace Tools & Android Use 2.0 (`:agent-runtime`, `:agent-kit`).**
   - Added `ToolCallResult.modelContent` dual-channel output, `responseGroupId` multi-tool reasoning coalescing in
     `SessionProjector`, durable `.flog` `v2.compaction.checkpoint` persistence, shared pure-KMP
     `VirtualWorkspaceToolProvider` (2,000-line / 50 KiB / 2,000-char line-clip `read_file`, path-grouped `grep`),
-    `ExecutionEvidenceLedger` / `CodingVerificationHook` hardening, and Android Use 2.0 dynamic binding & lease handoff.
+    deterministic lexicographical lazy DFS traversal in `VfsFileSource.search`, `ExecutionEvidenceLedger` /
+    `CodingVerificationHook` hardening, and Android Use 2.0 dynamic binding & lease handoff.
 
 ## 1.0.0 (2026-12-20)
 

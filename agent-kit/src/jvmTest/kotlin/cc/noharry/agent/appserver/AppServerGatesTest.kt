@@ -214,6 +214,7 @@ class AppServerGatesTest {
         assertEquals("task_claimed", withTimeout(10_000L) { extWait.await().eventType })
 
         server.scheduleHostDelivery(DeliveryId("rem-1"), TreeId(sidA), SessionId(sidA), "reminder", """{"msg":"ping"}""")
+        withTimeout(5_000L) { while (server.leaseAwareStore.activeLeaseCount() > 0) kotlinx.coroutines.delay(10L) }
         val delivered = server.runHostDeliveryPass { _, _, targetSid, _, payload, now ->
             listOf(PendingEvent(StreamId.forSession(targetSid), "ext.reminder.fired", payload, recordedAtEpochMillis = now))
         }
