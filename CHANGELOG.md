@@ -4,7 +4,31 @@ All notable changes are listed here. Starting with `1.0.0`, the core conversatio
 (`:agent-runtime`) are stable; Ring-2 extensions and model adapters (`:agent-kit`) carry `@ExperimentalAgentRuntimeApi`,
 and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protocol`) carry `@ExperimentalAppServerApi`.
 
-## Unreleased (1.0.0-SNAPSHOT)
+## 1.0.1 (2026-12-31)
+
+- **Tiered Compaction & Summarizer Hardening (`:agent-kit`).**
+  - Fixed Layer-2 compaction tail summary starvation by stripping retained tail `reasoningContent`/`thinkingSignature`,
+    clipping oversized tail `assistantText`, folding irreducible oversized `toolArgumentsJson` into the summary, and
+    passing unpruned original history into Layer 2 whenever Layer 1 is rejected by the positive-ROI gate.
+  - Raised `LlmCompactionSummarizer` defaults (`llmSummaryTimeoutMillis`: `60s -> 120s`, `summaryMaxOutputTokens`:
+    `4_096 -> 16_384` so always-thinking relays do not starve text output) and added up to 2 transient retries.
+- **Frontier Dual-Curve Model Retries & Sanitized Failure Diagnostics (`:agent-runtime`, `:agent-kit`).**
+  - Added `ModelAttemptRetrier` in `TurnEffectExecutor` with separate backoff curves for transport/timeout failures
+    (up to 4 retries: `0.5s -> 1s -> 2s -> 4s`) and 429/5xx overload failures (up to 5 retries:
+    `2s -> 4s -> 8s -> 16s -> 24s`), `±20%` anti-thundering-herd jitter, `Retry-After`/`retry-after-ms` header honor,
+    and interrupt/deadline-aware backoff.
+  - Updated `TrajectoryProjector` so transient model retries increment `retryCount` without inflating
+    `completionChallengeCount`.
+  - Preserved redacted cause class + detail in `PROVIDER_TRANSPORT_FAILED`, added `key=`/`secret=`/`token=` redaction,
+    propagated `Retry-After` headers across streaming and non-streaming failures, and classified HTTP `408`/`504` as
+    `PROVIDER_TIMEOUT`.
+- **Harness Efficiency, Workspace Tools & Android Use 2.0 Hardening (`:agent-runtime`, `:agent-kit`).**
+  - Added `ToolCallResult.modelContent` dual-channel output, `responseGroupId` multi-tool reasoning coalescing in
+    `SessionProjector`, durable `.flog` `v2.compaction.checkpoint` persistence, shared pure-KMP
+    `VirtualWorkspaceToolProvider` (2,000-line / 50 KiB / 2,000-char line-clip `read_file`, path-grouped `grep`),
+    `ExecutionEvidenceLedger` / `CodingVerificationHook` hardening, and Android Use 2.0 dynamic binding & lease handoff.
+
+## 1.0.0 (2026-12-20)
 
 > **Upgrading from 0.6.1:** `1.0.0` is a clean-slate Kotlin Multiplatform architecture reset. It replaces SQLite
 > `log.db` with the pure-Kotlin `.flog` engine (prior 0.6 SQLite logs are not migrated automatically), raises the
