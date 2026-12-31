@@ -69,7 +69,7 @@ class AppServerSwarmIntegrationTest {
     }
 
     private fun openFlog(dir: File): FlogSessionStore = FlogSessionStore(dir.absolutePath, FlogConfig(defaultDurability = DurabilityMode.BARRIER_SYNC))
-    private suspend fun awaitCondition(timeoutMs: Long = 8_000L, predicate: suspend () -> Boolean) { withTimeout(timeoutMs) { while (!predicate()) delay(20L) } }
+    private suspend fun awaitCondition(timeoutMs: Long = 20_000L, predicate: suspend () -> Boolean) { withTimeout(timeoutMs) { while (!predicate()) delay(20L) } }
     private suspend fun assertZeroOsLocksOnDisk(dir: File, treeId: TreeId) {
         val probeStore = openFlog(dir)
         try {

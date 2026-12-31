@@ -193,13 +193,21 @@ class VfsFileSource(root: File) : VfsSource {
 
     private fun safeSearchFiles(target: File): Sequence<File> {
         VfsPerformanceCounters.increment(VFS_COUNTER_FILE_SAFE_WALKS)
-        return if (target.isFile) {
-            sequenceOf(target)
-        } else {
-            target.walkTopDown()
-                .onEnter { directory -> directory == target || !isRedirectingExistingPath(directory) }
-                .filter { it.isFile }
-                .filterNot { Files.isSymbolicLink(it.toPath()) }
+        if (target.isFile) return sequenceOf(target)
+        return sequence { walkSortedFiles(target, isRoot = true) }
+    }
+
+    private suspend fun SequenceScope<File>.walkSortedFiles(dir: File, isRoot: Boolean) {
+        if (!isRoot && isRedirectingExistingPath(dir)) return
+        val children = dir.listFiles() ?: return
+        children.sortBy { it.name }
+        for (child in children) {
+            if (Files.isSymbolicLink(child.toPath())) continue
+            if (child.isFile) {
+                yield(child)
+            } else if (child.isDirectory) {
+                walkSortedFiles(child, isRoot = false)
+            }
         }
     }
 
