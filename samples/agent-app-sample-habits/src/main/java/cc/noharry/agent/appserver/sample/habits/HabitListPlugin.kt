@@ -21,6 +21,7 @@ import org.json.JSONObject
  */
 class HabitListPlugin(private val context: Context) : AppServerPlugin {
     override val pluginId: String = PLUGIN_ID
+    override val isSigned: Boolean = true
 
     override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
         registrar.addToolProvider(HabitList(context))

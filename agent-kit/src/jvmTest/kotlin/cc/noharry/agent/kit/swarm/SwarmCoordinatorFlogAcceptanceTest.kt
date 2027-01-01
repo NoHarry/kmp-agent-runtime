@@ -6,6 +6,7 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.TurnInput
 import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.kit.board.BoardService
+import cc.noharry.agent.kit.execution.ChildExecutionService
 import cc.noharry.agent.kit.subagent.AgentPreset
 import cc.noharry.agent.runtime.DefaultAgentRuntime
 import cc.noharry.agent.runtime.RuntimeConfig
@@ -59,7 +60,7 @@ class SwarmCoordinatorFlogAcceptanceTest {
             val env = openDiskSwarm(dir, scope, AtomicLong(1_000L)) { req ->
                 when (toolsInCurrentTurn(req)) {
                     0 -> { runningCount.incrementAndGet(); release.await(); listOf(ModelEvent.ToolCall("p1", "post_message", """{"text":"ready"}"""), ModelEvent.Completed) }
-                    1 -> listOf(ModelEvent.ToolCall("w1", "swarm_wait", """{"mentions_only":true}"""), ModelEvent.Completed)
+                    1 -> listOf(ModelEvent.ToolCall("w1", "report_and_park", """{"mentions_only":true}"""), ModelEvent.Completed)
                     else -> listOf(ModelEvent.TextDelta("done"), ModelEvent.Completed)
                 }
             }
@@ -96,7 +97,7 @@ class SwarmCoordinatorFlogAcceptanceTest {
                 if (toolsInCurrentTurn(req) == 0) {
                     workerStarted.complete(Unit); releaseWorker.await()
                     workerFinished.set(true)
-                    listOf(ModelEvent.ToolCall("w1", "swarm_wait", """{"mentions_only":true}"""), ModelEvent.Completed)
+                    listOf(ModelEvent.ToolCall("w1", "report_and_park", """{"report":"live-done","mentions_only":true}"""), ModelEvent.Completed)
                 } else listOf(ModelEvent.TextDelta("done"), ModelEvent.Completed)
             }
             env.coordinator.addMember(env.treeId, env.root.id, SwarmMemberSpec("w-live", AgentPreset.WORKER, "stay alive"))
@@ -120,7 +121,7 @@ class SwarmCoordinatorFlogAcceptanceTest {
                 val user = req.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
                 val toolsRan = toolsInCurrentTurn(req)
                 if ("Swarm wakeup" in user && toolsRan == 0) wakeTurns.incrementAndGet()
-                if (toolsRan == 0) listOf(ModelEvent.ToolCall("w-${wakeTurns.get()}", "swarm_wait", """{"mentions_only":true}"""), ModelEvent.Completed)
+                if (toolsRan == 0) listOf(ModelEvent.ToolCall("w-${wakeTurns.get()}", "report_and_park", """{"report":"cycle-ok","mentions_only":true}"""), ModelEvent.Completed)
                 else listOf(ModelEvent.TextDelta("parked"), ModelEvent.Completed)
             }
             env.coordinator.addMember(env.treeId, env.root.id, SwarmMemberSpec("verifier", AgentPreset.VERIFIER, "verify"))
@@ -153,7 +154,7 @@ class SwarmCoordinatorFlogAcceptanceTest {
                 val user = req.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
                 val toolsRan = toolsInCurrentTurn(req)
                 if ("Swarm wakeup" in user && toolsRan == 0) wakeTurns.incrementAndGet()
-                if (toolsRan == 0) listOf(ModelEvent.ToolCall("w-${wakeTurns.get()}", "swarm_wait", """{"mentions_only":true}"""), ModelEvent.Completed)
+                if (toolsRan == 0) listOf(ModelEvent.ToolCall("w-${wakeTurns.get()}", "report_and_park", """{"report":"cycle-ok","mentions_only":true}"""), ModelEvent.Completed)
                 else listOf(ModelEvent.TextDelta("parked"), ModelEvent.Completed)
             }
             env.coordinator.addMember(env.treeId, env.root.id, SwarmMemberSpec("w1", AgentPreset.WORKER, "brief"))
@@ -191,7 +192,8 @@ class SwarmCoordinatorFlogAcceptanceTest {
             val store2 = FlogSessionStore(dir.absolutePath)
             val rt2 = DefaultAgentRuntime(store2, RuntimeConfig(modelClient = swarmModel { listOf(ModelEvent.TextDelta("dup"), ModelEvent.Completed) }, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
             val board2 = BoardService(store2, BoardService.contributionSubmitter { _, c -> rt2.contributeExtension(env1.root.id, c) }, clock = { now.get() })
-            val coord2 = SwarmCoordinator(rt2, rt2, store2, board2, scope, clock = { now.get() })
+            val exec2 = ChildExecutionService(rt2, scope, clock = { now.get() })
+            val coord2 = SwarmCoordinator(rt2, exec2, board2, scope, clock = { now.get() })
             coord2.recoverTree(env1.treeId)
             assertEquals(1, executions.get(), "BC-2 crash recovery must NOT re-run an already-started wake turn")
             assertTrue(board2.snapshot(env1.treeId).pendingWakes().isEmpty())
@@ -209,9 +211,10 @@ class SwarmCoordinatorFlogAcceptanceTest {
         val root = rt.createSession(SessionOptions(title = "root"))
         val treeId = store.getSummary(root.id)!!.treeId
         val board = BoardService(store, BoardService.contributionSubmitter { _, c -> rt.contributeExtension(root.id, c) }, clock = { now.get() })
+        val exec = ChildExecutionService(rt, scope, clock = { now.get() })
         lateinit var tools: SwarmToolProvider
         val coord = SwarmCoordinator(
-            rt, rt, store, board, scope, BoardStreamObserver(rt::observeStream),
+            rt, exec, board, scope, BoardStreamObserver(rt::observeStream),
             SwarmConfig(maxActiveMembers = 6, stallTimeoutMillis = 500L),
             wakeBindingFactory = {
                 TurnExecutionBinding(
@@ -221,7 +224,7 @@ class SwarmCoordinatorFlogAcceptanceTest {
             },
             listener = listener, clock = { now.get() },
         )
-        tools = SwarmToolProvider(coord, store)
+        tools = SwarmToolProvider(rt, coord)
         return DiskSwarmEnv(store, rt, root, treeId, board, coord, tools)
     }
 

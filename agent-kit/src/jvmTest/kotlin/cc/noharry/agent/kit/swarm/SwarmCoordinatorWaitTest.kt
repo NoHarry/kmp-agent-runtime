@@ -5,6 +5,7 @@ package cc.noharry.agent.kit.swarm
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.kit.board.BoardMemberState
 import cc.noharry.agent.kit.board.BoardService
+import cc.noharry.agent.kit.execution.ChildExecutionService
 import cc.noharry.agent.kit.subagent.AgentPreset
 import cc.noharry.agent.runtime.DefaultAgentRuntime
 import cc.noharry.agent.runtime.RuntimeConfig
@@ -58,15 +59,16 @@ class SwarmCoordinatorWaitTest {
             val root = rt.createSession(SessionOptions(title = "root"))
             val treeId = TreeId(root.id.value)
             val board = BoardService(store, BoardService.contributionSubmitter { _, c -> rt.contributeExtension(root.id, c) })
-            val coord = SwarmCoordinator(rt, rt, store, board, scope)
-            val tools = SwarmToolProvider(coord, store)
+            val exec = ChildExecutionService(rt, scope)
+            val coord = SwarmCoordinator(rt, exec, board, scope)
+            val tools = SwarmToolProvider(rt, coord)
             val added = coord.addMember(treeId, root.id, SwarmMemberSpec("worker-a", AgentPreset.WORKER, "work"))
             assertEquals("Added member must report RUNNING immediately before turn handle attaches", BoardMemberState.RUNNING, added.state)
             assertEquals(1, coord.status(treeId).activeRunningCount)
             val headBefore = board.snapshot(treeId).headSeq
 
             val waitDeferred = async(Dispatchers.Default) {
-                tools.callTool(SwarmToolProvider.TOOL_SWARM_WAIT, """{"since_seq":$headBefore,"timeout_seconds":5}""", ToolCallContext(root.id.value, "c-wait", "r-wait"))
+                tools.callTool(SwarmToolProvider.TOOL_WAIT_FOR_UPDATES, """{"since_seq":$headBefore,"timeout_seconds":5}""", ToolCallContext(root.id.value, "c-wait", "r-wait"))
             }
             delay(80L)
             assertFalse("Coordinator wait must suspend while worker is running and no message arrived", waitDeferred.isCompleted)
@@ -105,8 +107,9 @@ class SwarmCoordinatorWaitTest {
             val root = rt.createSession(SessionOptions(title = "root"))
             val treeId = TreeId(root.id.value)
             val board = BoardService(store, BoardService.contributionSubmitter { _, c -> rt.contributeExtension(root.id, c) })
-            val coord = SwarmCoordinator(rt, rt, store, board, scope)
-            val tools = SwarmToolProvider(coord, store)
+            val exec = ChildExecutionService(rt, scope)
+            val coord = SwarmCoordinator(rt, exec, board, scope)
+            val tools = SwarmToolProvider(rt, coord)
             val w1 = coord.addMember(treeId, root.id, SwarmMemberSpec("worker-1", AgentPreset.WORKER, "work 1"))
             val w2 = coord.addMember(treeId, root.id, SwarmMemberSpec("worker-2", AgentPreset.WORKER, "work 2"))
             val peerClose = tools.callTool(SwarmToolProvider.TOOL_SWARM_CLOSE, """{"name":"worker-2"}""", ToolCallContext(w1.sessionId, "c-x", "r-x"))

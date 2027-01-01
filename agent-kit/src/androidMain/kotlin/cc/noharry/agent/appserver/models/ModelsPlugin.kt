@@ -14,6 +14,8 @@ import cc.noharry.agent.model.WireModelClientFactory
 @ExperimentalAppServerApi
 object ModelsPlugin : AppServerPlugin {
     override val pluginId: String = CoreModelsPlugin.pluginId
+    override val trustedPublisher: String = AppServerPlugin.FIRST_PARTY_PUBLISHER
+    override val isSigned: Boolean = true
 
     fun clientFactory(): WireModelClientFactory = CoreModelsPlugin.clientFactory()
 

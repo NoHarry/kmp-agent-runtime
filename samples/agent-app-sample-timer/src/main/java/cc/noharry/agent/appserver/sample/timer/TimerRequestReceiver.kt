@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import cc.noharry.agent.appserver.AndroidAppServerHost
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.appserver.protocol.InitializeParams
 import cc.noharry.agent.appserver.protocol.ServerNotifications
 import cc.noharry.agent.appserver.protocol.SessionCreateParams
@@ -73,7 +74,7 @@ object TimerAgent {
     suspend fun installMeasures(app: Context): String = turns.withLock {
         val host = AndroidAppServerHost.activeOrNull() ?: installTimerHost(app)
         host.start()
-        val ok = host.server.installPlugin(KitchenMeasuresPlugin)
+        val ok = host.server.installPlugin(KitchenMeasuresPlugin, PluginGrant.hostToolPlugin())
         if (ok) "installed ${KitchenMeasuresPlugin.pluginId}" else "not installed"
     }
 

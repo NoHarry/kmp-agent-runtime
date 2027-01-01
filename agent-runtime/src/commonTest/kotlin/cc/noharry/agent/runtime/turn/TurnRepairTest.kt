@@ -13,6 +13,8 @@ import cc.noharry.agent.store.MemorySessionStore
 import cc.noharry.agent.store.OperationId
 import cc.noharry.agent.store.StreamId
 import cc.noharry.agent.store.TreeId
+import cc.noharry.agent.runtime.DefaultAgentRuntime
+import cc.noharry.agent.runtime.RuntimeConfig
 import cc.noharry.agent.runtime.session.SessionDirectory
 import cc.noharry.agent.runtime.session.SessionEventCodec
 import cc.noharry.agent.runtime.session.SessionProjector
@@ -20,12 +22,18 @@ import cc.noharry.agent.runtime.session.TreeCommitRequest
 import cc.noharry.agent.runtime.session.TreeCoordinator
 import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.session.RecordRedactor
-import cc.noharry.agent.runtime.subagent.SubagentCoordinator
-import cc.noharry.agent.runtime.subagent.SubagentReportStatus
-import cc.noharry.agent.runtime.subagent.SubagentSpawnRequest
+import cc.noharry.agent.session.CreateChildRequest
+import cc.noharry.agent.session.TurnLookup
+import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
+import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.model.ModelEvent
+import cc.noharry.agent.spi.model.ModelRequest
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class TurnRepairTest {
@@ -81,38 +89,38 @@ class TurnRepairTest {
     }
 
     @Test
-    fun reconcilesUnsettledChildrenWithoutRelaunching() = runTest {
+    fun childTurnRepairAndOutcomeReaderPreserveFinishedAndCrashedChildrenIndependently() = runTest {
         val store = MemorySessionStore()
-        val redactor = RecordRedactor()
-        val coordinator = TreeCoordinator(store, redactor, backgroundScope)
-        val directory = SessionDirectory(coordinator)
-        val subagents = SubagentCoordinator(coordinator, directory)
-        val parent = directory.createSession(SessionOptions(sessionId = SessionId("s-parent")))
+        val noop = object : ModelClient {
+            override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
+            override fun complete(request: ModelRequest): Flow<ModelEvent> = flow { emit(ModelEvent.Completed) }
+        }
+        val runtime = DefaultAgentRuntime(store, RuntimeConfig(modelClient = noop))
+        val parent = runtime.createSession(SessionOptions(sessionId = SessionId("s-parent")))
         val treeId = TreeId(parent.id.value)
+        val doneChild = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-1"), parent.id, SessionOptions(title = "weather"))).node
+        val cutChild = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-2"), parent.id, SessionOptions(title = "traffic"))).node
 
-        val doneChild = subagents.spawnChild(SubagentSpawnRequest(treeId, parent.id, "call-1", "check weather", "weather"))
-        val cutChild = subagents.spawnChild(SubagentSpawnRequest(treeId, parent.id, "call-2", "check traffic", "traffic"))
-
-        coordinator.withTree(treeId) { pin ->
-            val doneStream = StreamId.forSession(doneChild.childSessionId)
-            val cutStream = StreamId.forSession(cutChild.childSessionId)
+        runtime.coordinator.withTree(treeId) { pin ->
+            val doneStream = StreamId.forSession(doneChild.sessionId)
+            val cutStream = StreamId.forSession(cutChild.sessionId)
             val childEvents = listOf(
-                SessionEventCodec.encode(doneStream, KernelEvent.TurnStarted(TurnId("ct-1"), "csp-1", "weather"), TurnId("ct-1"), "csp-1", 10L, redactor),
-                SessionEventCodec.encode(doneStream, KernelEvent.TurnFinished(TurnId("ct-1"), "csp-1", TurnStatus.COMPLETED, "Sunny 22C"), TurnId("ct-1"), "csp-1", 11L, redactor),
-                SessionEventCodec.encode(cutStream, KernelEvent.TurnStarted(TurnId("ct-2"), "csp-2", "traffic"), TurnId("ct-2"), "csp-2", 12L, redactor),
+                SessionEventCodec.encode(doneStream, KernelEvent.TurnStarted(TurnId("ct-1"), "csp-1", "weather"), TurnId("ct-1"), "csp-1", 10L, runtime.redactor),
+                SessionEventCodec.encode(doneStream, KernelEvent.TurnFinished(TurnId("ct-1"), "csp-1", TurnStatus.COMPLETED, "Sunny 22C"), TurnId("ct-1"), "csp-1", 11L, runtime.redactor),
+                SessionEventCodec.encode(cutStream, KernelEvent.TurnStarted(TurnId("ct-2"), "csp-2", "traffic"), TurnId("ct-2"), "csp-2", 12L, runtime.redactor),
             )
-            coordinator.commit(treeId, TreeCommitRequest(OperationId("child-logs"), durability = DurabilityMode.BARRIER_SYNC, events = childEvents, epoch = pin.epoch))
+            runtime.coordinator.commit(treeId, TreeCommitRequest(OperationId("child-logs"), durability = DurabilityMode.BARRIER_SYNC, events = childEvents, epoch = pin.epoch))
         }
 
-        val repair = coordinator.withTree(treeId) { pin ->
-            TurnRepair.repairIfNeeded(treeId, parent.id, pin, coordinator, subagents)
-        }
-        assertEquals(setOf(doneChild.childSessionId, cutChild.childSessionId), repair.reconciledChildren.toSet())
-        val reports = subagents.inspectPendingReports(treeId, parent.id).associateBy { it.childSessionId }
-        assertEquals(SubagentReportStatus.COMPLETED, reports[doneChild.childSessionId]?.status)
-        assertEquals("Sunny 22C", reports[doneChild.childSessionId]?.modelPayload)
-        assertEquals(SubagentReportStatus.CANCELLED, reports[cutChild.childSessionId]?.status)
-        assertEquals(TurnRepair.REASON_PROCESS_ENDED, reports[cutChild.childSessionId]?.errorMessage)
-        coordinator.quiesceAll()
+        val doneLookup = assertIs<TurnLookup.Finished>(runtime.turnOutcomes.inspectTurn(doneChild.sessionId, TurnId("ct-1")))
+        assertEquals(TurnStatus.COMPLETED, doneLookup.outcome.status)
+        assertEquals("Sunny 22C", doneLookup.outcome.finalResponse)
+
+        val cutRepair = runtime.repairSession(cutChild.sessionId)
+        assertTrue(cutRepair.didRepair)
+        val cutLookup = assertIs<TurnLookup.Finished>(runtime.turnOutcomes.inspectTurn(cutChild.sessionId, TurnId("ct-2")))
+        assertEquals(TurnStatus.INTERRUPTED, cutLookup.outcome.status)
+        assertEquals(TurnRepair.REASON_PROCESS_ENDED, cutLookup.outcome.error?.code)
+        runtime.shutdown()
     }
 }

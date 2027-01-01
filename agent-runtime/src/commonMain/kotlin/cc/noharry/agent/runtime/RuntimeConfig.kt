@@ -6,6 +6,7 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.CompletionHook
 import cc.noharry.agent.session.ContextContributor
+import cc.noharry.agent.session.ExecutionLimits
 import cc.noharry.agent.session.TurnLifecycleHook
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.ToolProvider
@@ -41,6 +42,10 @@ class RuntimeConfig(
     val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     val maxSubagentDepth: Int = DEFAULT_MAX_SUBAGENT_DEPTH,
     val maxConcurrentSubagents: Int = DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+    val executionLimits: ExecutionLimits = ExecutionLimits(
+        maxDepth = maxSubagentDepth,
+        maxConcurrentChildTurns = maxConcurrentSubagents,
+    ),
 ) {
     internal val budget: TurnBudget = TurnBudget(
         maxRounds = maxRounds,
@@ -53,8 +58,8 @@ class RuntimeConfig(
         require(maxHistoryChars > 0) { "maxHistoryChars must be positive." }
         require(maxContextContributorChars >= 0) { "maxContextContributorChars must not be negative." }
         require(holderHint.isNotBlank()) { "holderHint must not be blank." }
-        require(maxSubagentDepth in 1..HARD_MAX_SUBAGENT_DEPTH) {
-            "maxSubagentDepth must be in 1..$HARD_MAX_SUBAGENT_DEPTH."
+        require(maxSubagentDepth in 1..ExecutionLimits.SAFETY_MAX_DEPTH) {
+            "maxSubagentDepth must be in 1..${ExecutionLimits.SAFETY_MAX_DEPTH}."
         }
         require(maxConcurrentSubagents >= 1) { "maxConcurrentSubagents must be >= 1." }
     }

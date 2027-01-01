@@ -4,9 +4,9 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
-import cc.noharry.agent.appserver.plugin.AppServerPlugin
-import cc.noharry.agent.appserver.plugin.PluginRegistrar
-import cc.noharry.agent.appserver.plugin.PluginRuntimeBridge
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
+import cc.noharry.agent.appserver.multiagent.SwarmAuthorization
 import cc.noharry.agent.appserver.protocol.ConnectionCeilingDto
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
 import cc.noharry.agent.appserver.protocol.InitializeParams
@@ -17,7 +17,6 @@ import cc.noharry.agent.appserver.protocol.TurnStartParams
 import cc.noharry.agent.appserver.protocol.TurnStatus as ProtocolTurnStatus
 import cc.noharry.agent.appserver.protocol.client.AppClient
 import cc.noharry.agent.appserver.protocol.transport.BoundedMessageChannel
-import cc.noharry.agent.kit.subagent.SubagentToolProvider
 import cc.noharry.agent.model.WireModelClientFactory
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
 import cc.noharry.agent.spi.RuntimeEffectKind
@@ -199,18 +198,13 @@ class AppServerWave6BRegressionTest {
     fun subagentInheritsParentShellFileRestrictionsAndRemainingDeadline() = runBlocking {
         val shell = ProbeProvider("shell", "exec_command", RuntimeEffectKind.MUTATING)
         val editor = ProbeProvider("editor", "write_file", RuntimeEffectKind.MUTATING)
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "subagents"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(SubagentToolProvider(runtimeBridge.subagentHost!!, runtimeBridge::subagentChildBinding))
-            }
-        }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSubagentTools = true))
         val childAt = AtomicLong(0L)
         val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { subagentModel(childShouldSlow = false, childStartedAt = childAt) },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, allowUnsignedPackages = true),
-                toolProviders = listOf(shell, editor), plugins = listOf(subPlugin),
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
+                toolProviders = listOf(shell, editor), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -236,26 +230,13 @@ class AppServerWave6BRegressionTest {
 
     @Test
     fun subagentInheritsParentWallClockDeadline() = runBlocking {
-        val childDeadlineSeen = AtomicLong(-1L)
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "subagents-dl"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(
-                    SubagentToolProvider(
-                        host = runtimeBridge.subagentHost!!,
-                        childBindingFactory = { pId, pTid, cId, cTid ->
-                            runtimeBridge.subagentChildBinding(pId, pTid, cId, cTid)?.also { b -> childDeadlineSeen.set(b.deadlineEpochMillis ?: -1L) }
-                        },
-                    ),
-                )
-            }
-        }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSubagentTools = true))
         val childAt = AtomicLong(0L)
         val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { subagentModel(childShouldSlow = true, childStartedAt = childAt) },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, allowUnsignedPackages = true),
-                plugins = listOf(subPlugin),
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
+                plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -271,7 +252,10 @@ class AppServerWave6BRegressionTest {
             c.startTurn(TurnStartParams(sid, "spawn child", deadlineMillis = 350L))
             val notif = withTimeout(3_000L) { failed.await() }
             val elapsed = System.currentTimeMillis() - t0
-            assertTrue("Child binding must inherit positive parent deadlineEpochMillis", childDeadlineSeen.get() in t0..(t0 + 2_000L))
+            val childDeadline = multiAgent.executionService.snapshot(cc.noharry.agent.store.TreeId(sid))
+                .assignments.values.firstOrNull()?.authorizationJson
+                ?.let(SwarmAuthorization::decodeJsonOrNull)?.expiresAtEpochMillis ?: -1L
+            assertTrue("Child binding must inherit positive parent deadlineEpochMillis", childDeadline in t0..(t0 + 2_000L))
             assertTrue("Expected timeout failure within parent deadline, got ${notif.errorCode} in ${elapsed}ms", elapsed < 1_500L)
             c.close()
         } finally {
@@ -354,24 +338,17 @@ class AppServerWave6BRegressionTest {
     fun nestedGrandchildInheritsDeadlineAndShellRestrictionEvenAfterRootCompletes() = runBlocking {
         val shell = ProbeProvider("shell", "exec_command", RuntimeEffectKind.MUTATING)
         val spawned = java.util.concurrent.CopyOnWriteArrayList<Pair<cc.noharry.agent.session.SessionId, cc.noharry.agent.session.SessionId>>()
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "subagents-nested"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(
-                    SubagentToolProvider(
-                        host = runtimeBridge.subagentHost!!,
-                        childBindingFactory = { pId, pTid, cId, cTid ->
-                            spawned += pId to cId; runtimeBridge.subagentChildBinding(pId, pTid, cId, cTid)
-                        },
-                    ),
-                )
-            }
-        }
+        val multiAgent = MultiAgentPlugin(
+            MultiAgentPluginConfig(
+                enableSubagentTools = true, maxDepth = 2,
+                onSubagentChildCreated = { pId, cId, _ -> spawned += pId to cId },
+            ),
+        )
         val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { nestedAfterRootModel() },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, allowUnsignedPackages = true),
-                toolProviders = listOf(shell), plugins = listOf(subPlugin), maxSubagentDepth = 2,
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
+                toolProviders = listOf(shell), plugins = listOf(multiAgent), maxSubagentDepth = 2,
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -387,11 +364,11 @@ class AppServerWave6BRegressionTest {
             c.startTurn(TurnStartParams(sid, "stage-alpha", deadlineMillis = 1_100L))
             assertEquals("root-done-early", withTimeout(2_000L) { rootDone.await().finalResponse })
             withTimeout(2_000L) { while (spawned.size < 2) delay(15L) }
-            val (childId, grandChildId) = spawned[1]
-            val gcOutcome = withTimeout(3_000L) { server.subagentHost.awaitSubagent(childId, grandChildId) }
+            val (_, grandChildId) = spawned[1]
+            val gcOutcome = withTimeout(3_000L) { multiAgent.executionService.awaitAssignment(cc.noharry.agent.store.TreeId(sid), "asg:${grandChildId.value}") }
             val elapsed = System.currentTimeMillis() - t0
-            assertEquals("Grandchild must fail on inherited root deadline", cc.noharry.agent.TurnStatus.FAILED, gcOutcome?.status)
-            assertFalse("Grandchild must NOT escape root deadline", "grandchild-escaped" in gcOutcome?.output.orEmpty())
+            assertEquals("Grandchild must fail on inherited root deadline", cc.noharry.agent.kit.execution.AssignmentResultStatus.FAILED, gcOutcome?.status)
+            assertFalse("Grandchild must NOT escape root deadline", "grandchild-escaped" in gcOutcome?.effectiveOutput().orEmpty())
             assertTrue("Grandchild must time out before 2100ms sleep (elapsed=${elapsed}ms)", elapsed < 2_200L)
             assertEquals("Grandchild must inherit root allowShell=false", 0, shell.calls.get())
             c.close()
@@ -427,27 +404,27 @@ class AppServerWave6BRegressionTest {
         }
     }
 
+    private fun recordingMultiAgentPlugin(
+        spawned: MutableList<Pair<cc.noharry.agent.session.SessionId, cc.noharry.agent.session.SessionId>>,
+    ): MultiAgentPlugin = MultiAgentPlugin(
+        MultiAgentPluginConfig(
+            enableSubagentTools = true, maxDepth = 2,
+            onSubagentChildCreated = { pId, cId, _ -> spawned += pId to cId },
+        ),
+    )
+
     private suspend fun verifyQueuedFollowUpIgnored(
         rootDeadlineMs: Long, queuedFollowUpMs: Long, grandchildSleepMs: Long, expectGrandchildCompleted: Boolean,
     ) {
         val childStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
         val followUpQueued = kotlinx.coroutines.CompletableDeferred<Unit>()
         val spawned = java.util.concurrent.CopyOnWriteArrayList<Pair<cc.noharry.agent.session.SessionId, cc.noharry.agent.session.SessionId>>()
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "subagents-qfu"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(
-                    SubagentToolProvider(host = runtimeBridge.subagentHost!!, childBindingFactory = { pId, pTid, cId, cTid ->
-                        spawned += pId to cId; runtimeBridge.subagentChildBinding(pId, pTid, cId, cTid)
-                    }),
-                )
-            }
-        }
+        val multiAgent = recordingMultiAgentPlugin(spawned)
         val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { queuedFollowUpModel(childStarted, followUpQueued, grandchildSleepMs) },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, allowUnsignedPackages = true),
-                plugins = listOf(subPlugin), maxSubagentDepth = 2,
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
+                plugins = listOf(multiAgent), maxSubagentDepth = 2,
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -459,16 +436,15 @@ class AppServerWave6BRegressionTest {
             val t0 = System.currentTimeMillis()
             c.startTurn(TurnStartParams(sid, "q-root", deadlineMillis = rootDeadlineMs))
             withTimeout(2_000L) { childStarted.await() }
-            val childId = spawned[0].second
-            c.startTurn(TurnStartParams(childId.value, "q-followup", deadlineMillis = queuedFollowUpMs))
+            c.startTurn(TurnStartParams(spawned[0].second.value, "q-followup", deadlineMillis = queuedFollowUpMs))
             followUpQueued.complete(Unit)
             withTimeout(2_000L) { while (spawned.size < 2) delay(15L) }
-            val gcOutcome = withTimeout(5_000L) { server.subagentHost.awaitSubagent(childId, spawned[1].second) }
+            val gcOutcome = withTimeout(5_000L) { multiAgent.executionService.awaitAssignment(cc.noharry.agent.store.TreeId(sid), "asg:${spawned[1].second.value}") }
             val elapsed = System.currentTimeMillis() - t0
             if (expectGrandchildCompleted) {
-                assertEquals("Grandchild must complete under ${rootDeadlineMs}ms root", cc.noharry.agent.TurnStatus.COMPLETED, gcOutcome?.status)
+                assertEquals("Grandchild must complete under ${rootDeadlineMs}ms root", cc.noharry.agent.kit.execution.AssignmentResultStatus.SUCCEEDED, gcOutcome?.status)
             } else {
-                assertEquals("Grandchild must timeout under ${rootDeadlineMs}ms root", cc.noharry.agent.TurnStatus.FAILED, gcOutcome?.status)
+                assertEquals("Grandchild must timeout under ${rootDeadlineMs}ms root", cc.noharry.agent.kit.execution.AssignmentResultStatus.FAILED, gcOutcome?.status)
                 assertTrue("Grandchild must abort before ${grandchildSleepMs}ms (elapsed=${elapsed}ms)", elapsed < grandchildSleepMs)
             }
             c.close()

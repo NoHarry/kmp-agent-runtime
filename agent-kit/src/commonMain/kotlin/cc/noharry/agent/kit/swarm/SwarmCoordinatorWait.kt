@@ -1,6 +1,9 @@
+@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
+
 package cc.noharry.agent.kit.swarm
 
 import cc.noharry.agent.kit.board.BoardMessage
+import cc.noharry.agent.kit.execution.AssignmentResult
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.store.TreeId
 import kotlinx.coroutines.delay
@@ -17,12 +20,12 @@ internal data class SwarmCoordinatorWaitResult(
     val activeRunningCount: Int,
     val parkedCount: Int,
     val messages: List<BoardMessage>,
+    val settledResults: List<AssignmentResult> = emptyList(),
 )
 
 /**
- * Pure-KMP coroutine waiter allowing the root coordinator session (`caller == treeId`) to call
- * `swarm_wait` cleanly without bash `sleep` loops. Returns immediately once any new visible board
- * message (`seq > sinceSeq`) arrives or all active swarm members settle (parked/closed/failed).
+ * Pure-KMP read-only coordinator waiter returning immediately once new visible board messages
+ * (`seq > sinceSeq`), newly settled assignment results, or full swarm quiescence arrive.
  */
 @ExperimentalAgentRuntimeApi
 internal suspend fun awaitCoordinatorSwarmUpdate(
@@ -58,14 +61,14 @@ private suspend fun pollCoordinatorState(
     treeId: TreeId,
     sinceSeq: Long,
 ): SwarmCoordinatorWaitResult? {
-    // Read roster status BEFORE board snapshot so any message posted right as a worker finishes is visible.
     val st = coordinator.status(treeId)
     val snap = coordinator.board.snapshot(treeId)
     val visible = snap.messages.filter { it.seq > sinceSeq && it.isVisibleTo("coordinator") }
-    if (visible.isEmpty() && st.activeRunningCount > 0) return null
+    val results = coordinator.unconsumedSettledResults(treeId)
+    if (visible.isEmpty() && results.isEmpty() && st.activeRunningCount > 0) return null
     val page = selectPage(visible)
     val cursorSeq = computeCursorSeq(snap.headSeq, visible, page)
-    return SwarmCoordinatorWaitResult(cursorSeq, timedOut = false, st.activeRunningCount, st.parkedCount, page)
+    return SwarmCoordinatorWaitResult(cursorSeq, timedOut = false, st.activeRunningCount, st.parkedCount, page, results)
 }
 
 @ExperimentalAgentRuntimeApi
@@ -78,14 +81,16 @@ private suspend fun snapshotCoordinatorResult(
     val st = coordinator.status(treeId)
     val snap = coordinator.board.snapshot(treeId)
     val visible = snap.messages.filter { it.seq > sinceSeq && it.isVisibleTo("coordinator") }
+    val results = coordinator.unconsumedSettledResults(treeId)
     val page = selectPage(visible)
     val cursorSeq = computeCursorSeq(snap.headSeq, visible, page)
     return SwarmCoordinatorWaitResult(
         headSeq = cursorSeq,
-        timedOut = allowTimeout && page.isEmpty() && st.activeRunningCount > 0,
+        timedOut = allowTimeout && page.isEmpty() && results.isEmpty() && st.activeRunningCount > 0,
         activeRunningCount = st.activeRunningCount,
         parkedCount = st.parkedCount,
         messages = page,
+        settledResults = results,
     )
 }
 

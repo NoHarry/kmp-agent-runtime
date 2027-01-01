@@ -13,7 +13,10 @@ import cc.noharry.agent.session.SessionId
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -42,7 +45,10 @@ internal class ServerConnectionSession(
     scope: CoroutineScope,
     provisionalCapacity: Int = DEFAULT_OUTBOUND_CAPACITY,
     durableCapacity: Int = DEFAULT_DURABLE_CAPACITY,
+    private val onWireFailure: () -> Unit = {},
 ) {
+    // A reconnect may reuse a public connection ID, but never a prior transport's confirmations.
+    val deliveryIdentity = Any()
     private val stateMutex = Mutex()
     private var initialized: Boolean = false
     private var boundCeiling: ConnectionCeiling = ConnectionCeiling(interactive = false)
@@ -57,12 +63,19 @@ internal class ServerConnectionSession(
     private val droppedProvisional = AtomicLong(0L)
     private val durableOverflows = AtomicLong(0L)
 
-    private data class DurableEntry(val notif: JsonRpcNotification, val sessionId: SessionId?, val cursorSeq: Long?)
+    private data class DurableEntry(
+        val notif: JsonRpcNotification, val sessionId: SessionId?, val cursorSeq: Long?,
+        val receipt: CompletableDeferred<Boolean>? = null,
+    )
 
     private val resyncOutbound = Channel<JsonRpcNotification>(capacity = Channel.UNLIMITED)
-    private val durableOutbound = Channel<DurableEntry>(capacity = durableCapacity.coerceAtLeast(1))
+    private val durableOutbound = Channel<DurableEntry>(
+        capacity = durableCapacity.coerceAtLeast(1), onUndeliveredElement = { it.receipt?.complete(false) },
+    )
     private val provisionalOutbound = Channel<JsonRpcNotification>(capacity = provisionalCapacity.coerceAtLeast(1))
-    private val pumpJob: Job = scope.launch { drainOutbound() }
+    private val pumpJob: Job = scope.launch { drainOutbound() }.also { pump ->
+        pump.invokeOnCompletion { durableOutbound.cancel() }
+    }
 
     suspend fun bindInitialize(ceiling: ConnectionCeiling, currentCanonicalEndpoint: String?): ConnectionCeiling =
         stateMutex.withLock {
@@ -131,6 +144,36 @@ internal class ServerConnectionSession(
         return false
     }
 
+    /**
+     * Extension notices have no session-journal cursor. Keep their FIFO entries through journal
+     * resync, applying bounded backpressure per connection and acknowledging only a completed send.
+     */
+    suspend fun deliverConfirmed(notification: JsonRpcNotification): Boolean {
+        val receipt = CompletableDeferred<Boolean>()
+        return try {
+            durableOutbound.send(DurableEntry(notification, null, null, receipt))
+            receipt.await()
+        } catch (closed: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            false
+        } catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
+            false
+        }
+    }
+
+    /** Marks [sessionId] resync-required and emits a durable `session/resyncRequired` notification. */
+    suspend fun requestResync(sessionId: SessionId, reason: String) {
+        val lastCursor = stateMutex.withLock {
+            overflowedSessions += sessionId
+            subscriptions[sessionId]?.seq ?: 0L
+        }
+        val payload = ProtocolJson.encodeToJsonElement(
+            ServerNotifications.SESSION_RESYNC_REQUIRED.params,
+            SessionResyncRequiredNotification(sessionId.value, lastCursor, reason),
+        )
+        resyncOutbound.trySend(JsonRpcNotification(ServerNotifications.SESSION_RESYNC_REQUIRED.name, payload))
+    }
+
     /** Enqueues a Channel B provisional notification (drops immediately under backpressure; never blocks turns). */
     fun <P> tryNotifyProvisional(method: NotificationMethod<P>, params: P): Boolean {
         val notif = JsonRpcNotification(method.name, ProtocolJson.encodeToJsonElement(method.params, params))
@@ -165,14 +208,21 @@ internal class ServerConnectionSession(
                 } ?: break
                 if (isDurable && entry.sessionId != null && stateMutex.withLock { entry.sessionId in overflowedSessions }) continue
                 val ok = try {
-                    sendRawNotification(entry.notif); true
+                    sendRawNotification(entry.notif)
+                    entry.receipt?.complete(true)
+                    true
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
                     false
+                } finally {
+                    entry.receipt?.complete(false)
                 }
                 if (!ok) {
-                    if (isDurable) break
+                    if (isDurable) {
+                        onWireFailure()
+                        break
+                    }
                     continue
                 }
                 if (isDurable) {
@@ -207,6 +257,7 @@ internal class ServerConnectionSession(
             sendRawNotification = { n -> peer.notify(NotificationMethod(n.method, JsonElement.serializer()), n.params ?: JsonNull) },
             sendRawRequest = { name, params -> peer.request(RequestMethod(name, JsonElement.serializer(), JsonElement.serializer()), params ?: JsonNull) },
             scope = scope, provisionalCapacity = provisionalCapacity, durableCapacity = durableCapacity,
+            onWireFailure = peer::close,
         )
     }
 }

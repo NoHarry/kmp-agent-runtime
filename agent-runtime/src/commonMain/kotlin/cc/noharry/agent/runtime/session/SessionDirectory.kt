@@ -167,10 +167,14 @@ internal class SessionDirectory(
             title = options.title ?: source.title, workspaceId = effWorkspace, scene = effScene,
             approvalPolicy = effPolicy, instructions = effInstructions, model = effModel,
         )
+        val inheritedThrough = 2L + prefix.size.toLong()
         val copied = buildList<PendingEvent>(prefix.size + 2) {
             add(SessionEventCodec.encode(targetStream, forkGenesis, recordedAtEpochMillis = now, redactor = redactor))
-            add(SessionEventCodec.encode(targetStream, KernelEvent.SessionForked(sourceId, atTurnId), recordedAtEpochMillis = now, redactor = redactor))
-            prefix.forEach { ev -> add(PendingEvent(targetStream, ev.type, ev.payloadJson, ev.turnId, ev.spanId, ev.recordedAtEpochMillis)) }
+            add(SessionEventCodec.encode(targetStream, KernelEvent.SessionForked(sourceId, atTurnId, inheritedThrough), recordedAtEpochMillis = now, redactor = redactor))
+            prefix.forEach { ev ->
+                val sanitized = stripForkRequestId(ev)
+                add(PendingEvent(targetStream, sanitized.type, sanitized.payloadJson, sanitized.turnId, sanitized.spanId, sanitized.recordedAtEpochMillis))
+            }
         }
         val commit = coordinator.commit(newTreeId, TreeCommitRequest(OperationId("fork:${newId.value}:$now"), durability = DurabilityMode.BARRIER_SYNC, events = copied))
         requireCommitted(commit, "forkSession(${newId.value})")
@@ -257,7 +261,7 @@ internal class SessionDirectory(
     }
 
     internal fun requireUserSessionId(id: SessionId) {
-        if (id.value in RESERVED_SESSION_IDS) {
+        if (id.value in RESERVED_SESSION_IDS || id.value.startsWith(RuntimeScopedExtensions.EXT_STREAM_PREFIX)) {
             throw IllegalArgumentException("Session ID '${id.value}' is reserved for internal host use.")
         }
     }
@@ -286,11 +290,23 @@ internal class SessionDirectory(
     suspend fun snapshot(id: SessionId): SessionSnapshot = project(id).toSnapshot()
 
     private fun sliceForFork(events: List<StoredEvent>, sourceId: SessionId, atTurnId: TurnId?): List<StoredEvent> {
-        val body = events.filter { it.type != EventTypes.SESSION_CREATED && it.type != EventTypes.SESSION_FORKED }
+        val body = events.filter {
+            it.type != EventTypes.SESSION_CREATED &&
+                it.type != EventTypes.SESSION_FORKED &&
+                it.type != EventTypes.SESSION_CLOSED
+        }
         if (atTurnId == null) return body
         val cutIndex = body.indexOfLast { it.turnId == atTurnId }
         if (cutIndex < 0) throw NoSuchElementException("Turn '${atTurnId.value}' not found in session '${sourceId.value}'.")
         return body.subList(0, cutIndex + 1)
+    }
+
+    private fun stripForkRequestId(ev: StoredEvent): StoredEvent {
+        if (ev.type != EventTypes.TURN_STARTED) return ev
+        val decoded = SessionEventCodec.decode(ev) as? KernelEvent.TurnStarted ?: return ev
+        if (decoded.requestId == null) return ev
+        val reencoded = SessionEventCodec.encode(ev.streamId, decoded.copy(requestId = null), ev.turnId, ev.spanId, ev.recordedAtEpochMillis, redactor)
+        return ev.copy(payloadJson = reencoded.payloadJson)
     }
 
     suspend fun readSessionGenesis(id: SessionId): KernelEvent.SessionCreated? =

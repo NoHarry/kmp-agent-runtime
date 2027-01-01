@@ -861,6 +861,454 @@ public final class cc/noharry/agent/appserver/protocol/ArtifactPreview$Companion
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
+public final class cc/noharry/agent/appserver/protocol/AssignmentAwaitParams {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/Long;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTimeoutMillis ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentAwaitParams$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentAwaitParams$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentAwaitResult {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getResult ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentAwaitResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentAwaitResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentAwaitResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentCancelParams {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentCancelParams$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentCancelParams$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentCancelResult {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Z)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Z)Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult;Ljava/lang/String;Ljava/lang/String;ZILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getCancelled ()Z
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentCancelResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentCancelResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentCancelResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentDto {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentDto$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/String;JJ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/String;JJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component11 ()Ljava/lang/String;
+	public final fun component12 ()Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()Ljava/lang/String;
+	public final fun component15 ()Ljava/lang/String;
+	public final fun component16 ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun component17 ()I
+	public final fun component18 ()Ljava/lang/String;
+	public final fun component19 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component20 ()J
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/String;JJ)Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/String;JJILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActiveAttemptId ()Ljava/lang/String;
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getBrief ()Ljava/lang/String;
+	public final fun getCancelReason ()Ljava/lang/String;
+	public final fun getChildSessionId ()Ljava/lang/String;
+	public final fun getCreatedAtEpochMillis ()J
+	public final fun getDeliveryId ()Ljava/lang/String;
+	public final fun getDeliveryNamespace ()Ljava/lang/String;
+	public final fun getDisplayName ()Ljava/lang/String;
+	public final fun getHandle ()Ljava/lang/String;
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getLatestResult ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun getMode ()Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+	public final fun getParentSessionId ()Ljava/lang/String;
+	public final fun getPreset ()Ljava/lang/String;
+	public final fun getState ()Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public final fun getTreeId ()Ljava/lang/String;
+	public final fun getUnconsumedCount ()I
+	public final fun getUpdatedAtEpochMillis ()J
+	public final fun getWorkspaceId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentDto$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentDto$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentDto;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentListParams {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentListParams$Companion;
+	public fun <init> (Ljava/lang/String;Z)V
+	public synthetic fun <init> (Ljava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Z
+	public final fun copy (Ljava/lang/String;Z)Lcc/noharry/agent/appserver/protocol/AssignmentListParams;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentListParams;Ljava/lang/String;ZILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentListParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getIncludeLegacy ()Z
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentListParams$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentListParams$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentListParams;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentListParams;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentListParams$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentListResult {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentListResult$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lcc/noharry/agent/appserver/protocol/AssignmentListResult;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentListResult;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentListResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignments ()Ljava/util/List;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTreeId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentListResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentListResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentListResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentListResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentListResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentModeDto : java/lang/Enum {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentModeDto$Companion;
+	public static final field ONE_SHOT Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+	public static final field PERSISTENT Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+	public static fun values ()[Lcc/noharry/agent/appserver/protocol/AssignmentModeDto;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentModeDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentReadParams {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentReadParams$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentReadParams$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentReadParams$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentReadParams$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentReadResult {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentReadResult$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;)Lcc/noharry/agent/appserver/protocol/AssignmentReadResult;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentReadResult;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentReadResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignment ()Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTreeId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentReadResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentReadResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentReadResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentReadResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentReadResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentResultDto {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentResultDto$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/UsageDto;Ljava/lang/Long;Ljava/lang/String;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/UsageDto;Ljava/lang/Long;Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Lcc/noharry/agent/appserver/protocol/UsageDto;
+	public final fun component11 ()Ljava/lang/Long;
+	public final fun component12 ()Ljava/lang/String;
+	public final fun component13 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/UsageDto;Ljava/lang/Long;Ljava/lang/String;J)Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/UsageDto;Ljava/lang/Long;Ljava/lang/String;JILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignmentId ()Ljava/lang/String;
+	public final fun getAttemptId ()Ljava/lang/String;
+	public final fun getBoardMessageSeq ()Ljava/lang/Long;
+	public final fun getChildSessionId ()Ljava/lang/String;
+	public final fun getErrorCode ()Ljava/lang/String;
+	public final fun getErrorMessage ()Ljava/lang/String;
+	public final fun getFinalResponse ()Ljava/lang/String;
+	public final fun getMissingResultReason ()Ljava/lang/String;
+	public final fun getSettledAtEpochMillis ()J
+	public final fun getStatus ()Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public final fun getSummary ()Ljava/lang/String;
+	public final fun getTurnId ()Ljava/lang/String;
+	public final fun getUsage ()Lcc/noharry/agent/appserver/protocol/UsageDto;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentResultDto$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentResultDto$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentResultDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentResultStatusDto : java/lang/Enum {
+	public static final field BLOCKED Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static final field CANCELLED Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto$Companion;
+	public static final field FAILED Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static final field INTERRUPTED Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static final field MISSING_RESULT Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static final field SUCCEEDED Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+	public static fun values ()[Lcc/noharry/agent/appserver/protocol/AssignmentResultStatusDto;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentResultStatusDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentStateDto : java/lang/Enum {
+	public static final field CANCELLED Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static final field CONSUMED Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static final field CREATED Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentStateDto$Companion;
+	public static final field RUNNING Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static final field SETTLED Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+	public static fun values ()[Lcc/noharry/agent/appserver/protocol/AssignmentStateDto;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentStateDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public final fun component4 ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;)Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification;Ljava/lang/String;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/AssignmentDto;Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAssignment ()Lcc/noharry/agent/appserver/protocol/AssignmentDto;
+	public final fun getResult ()Lcc/noharry/agent/appserver/protocol/AssignmentResultDto;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTreeId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/AssignmentUpdatedNotification$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
 public final class cc/noharry/agent/appserver/protocol/BalanceAmountView {
 	public static final field Companion Lcc/noharry/agent/appserver/protocol/BalanceAmountView$Companion;
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
@@ -1148,6 +1596,10 @@ public final class cc/noharry/agent/appserver/protocol/ClientNotifications {
 public final class cc/noharry/agent/appserver/protocol/ClientRequests {
 	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/ClientRequests;
 	public final fun getAPPROVAL_RESPOND ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
+	public final fun getASSIGNMENT_AWAIT ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
+	public final fun getASSIGNMENT_CANCEL ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
+	public final fun getASSIGNMENT_LIST ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
+	public final fun getASSIGNMENT_READ ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getAll ()Ljava/util/List;
 	public final fun getCONFIG_CONNECT ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getCONFIG_FETCH_MODELS ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
@@ -1169,6 +1621,7 @@ public final class cc/noharry/agent/appserver/protocol/ClientRequests {
 	public final fun getSESSION_UPDATE_METADATA ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getSWARM_BOARD ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getSWARM_CLOSE ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
+	public final fun getSWARM_LAUNCH ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getSWARM_POST ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getSWARM_STATUS ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
 	public final fun getTURN_INTERRUPT ()Lcc/noharry/agent/appserver/protocol/jsonrpc/RequestMethod;
@@ -5682,6 +6135,12 @@ public final class cc/noharry/agent/appserver/protocol/PriceSyncResult$Companion
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
+public final class cc/noharry/agent/appserver/protocol/ProtocolFeatures {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/ProtocolFeatures;
+	public static final field MULTIAGENT_ASSIGNMENTS_V1 Ljava/lang/String;
+	public static final field SWARM_LAUNCH_V1 Ljava/lang/String;
+}
+
 public final class cc/noharry/agent/appserver/protocol/ProtocolMethod {
 	public fun <init> (Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/MethodKind;Lkotlinx/serialization/KSerializer;Lkotlinx/serialization/KSerializer;)V
 	public synthetic fun <init> (Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/MethodKind;Lkotlinx/serialization/KSerializer;Lkotlinx/serialization/KSerializer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -6523,6 +6982,7 @@ public final class cc/noharry/agent/appserver/protocol/ServerFeaturesParams$Comp
 public final class cc/noharry/agent/appserver/protocol/ServerNotifications {
 	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/ServerNotifications;
 	public final fun getAPPROVAL_RESOLVED ()Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;
+	public final fun getASSIGNMENT_UPDATED ()Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;
 	public final fun getAll ()Ljava/util/List;
 	public final fun getBOARD_UPDATED ()Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;
 	public final fun getCONFIG_CHANGED ()Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;
@@ -7534,12 +7994,11 @@ public final class cc/noharry/agent/appserver/protocol/SessionSummary$Companion 
 
 public final class cc/noharry/agent/appserver/protocol/SessionSummaryDto {
 	public static final field Companion Lcc/noharry/agent/appserver/protocol/SessionSummaryDto$Companion;
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJI)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()J
 	public final fun component11 ()J
-	public final fun component12 ()I
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -7548,14 +8007,13 @@ public final class cc/noharry/agent/appserver/protocol/SessionSummaryDto {
 	public final fun component7 ()Z
 	public final fun component8 ()Lcc/noharry/agent/appserver/protocol/SessionStatus;
 	public final fun component9 ()J
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJI)Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;
-	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJIILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJ)Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLcc/noharry/agent/appserver/protocol/SessionStatus;JJJILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/SessionSummaryDto;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAlias ()Ljava/lang/String;
 	public final fun getCreatedAtEpochMillis ()J
 	public final fun getHeadSeq ()J
 	public final fun getParentSessionId ()Ljava/lang/String;
-	public final fun getPendingChildReports ()I
 	public final fun getPinned ()Z
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun getStatus ()Lcc/noharry/agent/appserver/protocol/SessionStatus;
@@ -8357,6 +8815,126 @@ public final synthetic class cc/noharry/agent/appserver/protocol/SwarmCloseResul
 }
 
 public final class cc/noharry/agent/appserver/protocol/SwarmCloseResult$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBrief ()Ljava/lang/String;
+	public final fun getDisplayName ()Ljava/lang/String;
+	public final fun getModelAlias ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPreset ()Ljava/lang/String;
+	public final fun getWorkspaceId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchMemberSpecDto$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchParams {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lcc/noharry/agent/appserver/protocol/ApprovalMode;
+	public final fun component6 ()Ljava/lang/Integer;
+	public final fun component7 ()Ljava/lang/Long;
+	public final fun component8 ()Ljava/lang/Boolean;
+	public final fun component9 ()Ljava/lang/Integer;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/String;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lcc/noharry/agent/appserver/protocol/ApprovalMode;Ljava/lang/Integer;Ljava/lang/Long;Ljava/lang/Boolean;Ljava/lang/Integer;Ljava/lang/String;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApprovalMode ()Lcc/noharry/agent/appserver/protocol/ApprovalMode;
+	public final fun getDeadlineMillis ()Ljava/lang/Long;
+	public final fun getInteractive ()Ljava/lang/Boolean;
+	public final fun getMaxRounds ()Ljava/lang/Integer;
+	public final fun getMaxToolCallsPerTurn ()Ljava/lang/Integer;
+	public final fun getMembers ()Ljava/util/List;
+	public final fun getReasoningEffort ()Ljava/lang/String;
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTask ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/SwarmLaunchParams$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchParams$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchResult {
+	public static final field Companion Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()J
+	public final fun component5 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/util/List;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult;
+	public static synthetic fun copy$default (Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/util/List;ILjava/lang/Object;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConfigRevision ()J
+	public final fun getLaunchedMemberIds ()Ljava/util/List;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getTreeId ()Ljava/lang/String;
+	public final fun getTurnId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class cc/noharry/agent/appserver/protocol/SwarmLaunchResult$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lcc/noharry/agent/appserver/protocol/SwarmLaunchResult;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class cc/noharry/agent/appserver/protocol/SwarmLaunchResult$Companion {
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
@@ -10024,6 +10602,8 @@ public final class cc/noharry/agent/appserver/protocol/client/AppClient {
 	public fun <init> (Lcc/noharry/agent/appserver/protocol/transport/MessageChannel;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;)V
 	public synthetic fun <init> (Lcc/noharry/agent/appserver/protocol/transport/MessageChannel;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun answerQuestion (Lcc/noharry/agent/appserver/protocol/QuestionAnswerParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun awaitAssignment (Lcc/noharry/agent/appserver/protocol/AssignmentAwaitParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun cancelAssignment (Lcc/noharry/agent/appserver/protocol/AssignmentCancelParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun close ()V
 	public final fun connectModel (Lcc/noharry/agent/appserver/protocol/ConfigConnectParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun createSession (Lcc/noharry/agent/appserver/protocol/SessionCreateParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10040,12 +10620,14 @@ public final class cc/noharry/agent/appserver/protocol/client/AppClient {
 	public final fun interruptTurn (Lcc/noharry/agent/appserver/protocol/TurnInterruptParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun interruptTurn (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun interruptTurn$default (Lcc/noharry/agent/appserver/protocol/client/AppClient;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun listAssignments (Lcc/noharry/agent/appserver/protocol/AssignmentListParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listSessions (Lcc/noharry/agent/appserver/protocol/SessionListParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun listSessions$default (Lcc/noharry/agent/appserver/protocol/client/AppClient;Lcc/noharry/agent/appserver/protocol/SessionListParams;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun notificationsOf (Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;)Lkotlinx/coroutines/flow/Flow;
 	public final fun notify (Lcc/noharry/agent/appserver/protocol/jsonrpc/NotificationMethod;Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun openDurableChannel (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun openSession (Lcc/noharry/agent/appserver/protocol/SessionOpenParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun readAssignment (Lcc/noharry/agent/appserver/protocol/AssignmentReadParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readSession (Lcc/noharry/agent/appserver/protocol/SessionReadParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun reloadConfig (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun reloadConfig$default (Lcc/noharry/agent/appserver/protocol/client/AppClient;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -10059,6 +10641,7 @@ public final class cc/noharry/agent/appserver/protocol/client/AppClient {
 	public static synthetic fun subscribe$default (Lcc/noharry/agent/appserver/protocol/client/AppClient;Ljava/lang/String;Ljava/lang/Long;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun swarmBoard (Lcc/noharry/agent/appserver/protocol/SwarmBoardParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun swarmClose (Lcc/noharry/agent/appserver/protocol/SwarmCloseParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun swarmLaunch (Lcc/noharry/agent/appserver/protocol/SwarmLaunchParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun swarmPost (Lcc/noharry/agent/appserver/protocol/SwarmPostParams;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun swarmStatus (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun unsubscribe (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

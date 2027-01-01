@@ -7,6 +7,7 @@ import cc.noharry.agent.NoticeKind
 import cc.noharry.agent.runtime.tools.ProviderConcurrencyLimiter
 import cc.noharry.agent.session.CompletionCheckContext
 import cc.noharry.agent.session.CompletionDecision
+import cc.noharry.agent.session.ConsumptionReceipt
 import cc.noharry.agent.session.ItemId
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionItem
@@ -45,8 +46,13 @@ import kotlinx.serialization.json.put
 internal data class InterpretResult(
     val command: TurnCommand,
     val postCommitEvents: List<TurnEvent> = emptyList(),
+    val postCommitOutcomes: List<ToolOutcomeEvent> = emptyList(),
 ) {
-    constructor(command: TurnCommand, postCommitEvent: TurnEvent?) : this(command, listOfNotNull(postCommitEvent))
+    constructor(
+        command: TurnCommand,
+        postCommitEvent: TurnEvent?,
+        postCommitOutcome: ToolOutcomeEvent? = null,
+    ) : this(command, listOfNotNull(postCommitEvent), listOfNotNull(postCommitOutcome))
 }
 
 /** Side-effect interpreter for [TurnEngine] handling model streaming, tool dispatch, waits, and completion hooks. */
@@ -57,6 +63,9 @@ internal class TurnEffectExecutor(
     private val modelLimiter: ProviderConcurrencyLimiter,
     private val commitEvents: suspend (TurnState, List<KernelEvent>, DurabilityMode, TurnExecCtx) -> Long,
     private val emitBoth: suspend (SessionId, DefaultTurnHandle, TurnEvent) -> Unit,
+    private val commitEventsWithReceipts: suspend (TurnState, List<KernelEvent>, List<ConsumptionReceipt>, String?, DurabilityMode, TurnExecCtx) -> Boolean = { s, evs, _, _, dur, ex ->
+        commitEvents(s, evs, dur, ex); true
+    },
 ) {
     private val waits = TurnWaitCoordinator(coordinator, emitBoth)
     private val batchExecutor = ToolBatchExecutor(this)
@@ -274,10 +283,11 @@ internal class TurnEffectExecutor(
         exec: TurnExecCtx,
     ): ToolDispatchRequest = ToolDispatchRequest(
         sessionId = state.sessionId, turnId = state.turnId, spanId = state.spanId, callId = call.callId,
-        toolName = call.toolName, argumentsJson = call.argumentsJson, approvalPolicy = state.approvalPolicy,
+        toolName = call.toolName, argumentsJson = call.argumentsJson, round = state.round, approvalPolicy = state.approvalPolicy,
         rememberedDomains = state.rememberedDomains, deadlineEpochMillis = state.deadlineEpochMillis,
         approvedSnapshot = approvedSnapshot, approvedBy = approvedBy,
         policyEvaluator = exec.toolPolicyEvaluator,
+        toolAccess = exec.toolAccess,
     )
 
     private suspend fun dispatchTool(state: TurnState, effect: TurnEffect.DispatchTool, exec: TurnExecCtx): InterpretResult {
@@ -300,20 +310,19 @@ internal class TurnEffectExecutor(
         preflight: ToolPreflight.Rejected,
         exec: TurnExecCtx,
     ): InterpretResult {
-        notifyToolOutcome(
-            exec,
-            ToolOutcomeEvent(
-                sessionId = state.sessionId, turnId = state.turnId, round = state.round,
-                callId = call.callId, toolName = call.toolName, providerId = null, operationId = null,
-                argumentsJson = call.argumentsJson, outputJson = preflight.resultJson,
-                status = ItemStatus.FAILED, errorCode = preflight.errorCode, recordedAtEpochMillis = coordinator.nowMillis(),
-            ),
+        val outcomeEv = ToolOutcomeEvent(
+            sessionId = state.sessionId, turnId = state.turnId, round = state.round,
+            callId = call.callId, toolName = call.toolName, providerId = null, operationId = null,
+            argumentsJson = call.argumentsJson, outputJson = preflight.resultJson,
+            status = ItemStatus.FAILED, errorCode = preflight.errorCode, recordedAtEpochMillis = coordinator.nowMillis(),
         )
         return InterpretResult(
-            TurnCommand.ToolCompleted(
+            command = TurnCommand.ToolCompleted(
                 call.callId, call.toolName, preflight.resultJson, ItemStatus.FAILED,
                 preflight.errorCode, "NOT_COMMITTED", synthesizedStart = call,
             ),
+            postCommitEvent = null,
+            postCommitOutcome = outcomeEv,
         )
     }
 
@@ -402,15 +411,12 @@ internal class TurnEffectExecutor(
         }
         is ToolExecutionOutcome.Completed -> {
             val tool = ready.tool
-            notifyToolOutcome(
-                exec,
-                ToolOutcomeEvent(
-                    sessionId = state.sessionId, turnId = state.turnId, round = state.round,
-                    callId = call.callId, toolName = tool.exposedName, providerId = tool.provider.providerId,
-                    operationId = ready.operationId, argumentsJson = ready.canonicalArgs,
-                    outputJson = outcome.output, status = outcome.status, errorCode = outcome.errorCode,
-                    recordedAtEpochMillis = coordinator.nowMillis(),
-                ),
+            val outcomeEv = ToolOutcomeEvent(
+                sessionId = state.sessionId, turnId = state.turnId, round = state.round,
+                callId = call.callId, toolName = tool.exposedName, providerId = tool.provider.providerId,
+                operationId = ready.operationId, argumentsJson = ready.canonicalArgs,
+                outputJson = outcome.output, status = outcome.status, errorCode = outcome.errorCode,
+                recordedAtEpochMillis = coordinator.nowMillis(),
             )
             val doneItem = startedItem.copy(output = coordinator.redactor.redactHostView(outcome.output), status = outcome.status)
             InterpretResult(
@@ -421,8 +427,11 @@ internal class TurnEffectExecutor(
                     proposeTurnCompletion = outcome.proposeTurnCompletion,
                     proposedCompletionText = outcome.proposedCompletionText,
                     modelOutput = outcome.modelOutput,
+                    consumptionReceipts = outcome.consumptionReceipts,
+                    reconciledOperations = outcome.reconciledOperations,
                 ),
                 postCommitEvent = TurnEvent.ItemCompleted(doneItem),
+                postCommitOutcome = outcomeEv,
             )
         }
     }
@@ -435,18 +444,37 @@ internal class TurnEffectExecutor(
         startedItem: SessionItem.ToolCall,
         outcome: ToolExecutionOutcome.Completed,
         exec: TurnExecCtx,
-    ) {
+    ): ToolExecutionOutcome.Completed {
         val tool = ready.tool
-        if (outcome.reconciledOperations.isNotEmpty()) {
-            exec.reconciler.applyResolutions(tool.provider.providerId, outcome.reconciledOperations)
-        }
         val resultEvent = KernelEvent.ToolResult(
             state.turnId, call.callId, tool.exposedName, outcome.output, outcome.status,
             outcome.errorCode, outcome.commitStatus?.name, tool.provider.providerId, ready.operationId, outcome.modelOutput,
         )
-        commitEvents(state, listOf(resultEvent), DurabilityMode.NO_SYNC, exec)
-        val doneItem = startedItem.copy(output = coordinator.redactor.redactHostView(outcome.output), status = outcome.status)
+        val receipts = if (outcome.status == ItemStatus.COMPLETED) outcome.consumptionReceipts else emptyList()
+        val durability = if (receipts.isNotEmpty()) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC
+        val committed = commitEventsWithReceipts(state, listOf(resultEvent), receipts, tool.provider.providerId, durability, exec)
+        if (committed && outcome.reconciledOperations.isNotEmpty()) {
+            exec.reconciler.applyResolutions(tool.provider.providerId, outcome.reconciledOperations)
+        }
+        if (receipts.isNotEmpty() && tool.isRequiredOnCall) {
+            exec.reconciler.recordOutcome(
+                ready.operationId, tool.provider.providerId, committed,
+                if (committed) (outcome.commitStatus ?: RuntimeCommitStatus.COMMITTED) else RuntimeCommitStatus.NOT_COMMITTED,
+                if (committed) null else "CONSUMPTION_CONFLICT",
+            )
+        }
+        val finalOutcome = if (committed) outcome else {
+            val conflictJson = """{"ok":false,"code":"CONSUMPTION_CONFLICT","message":"Work consumption receipt conflicted with current work state."}"""
+            val conflictEv = KernelEvent.ToolResult(
+                state.turnId, call.callId, tool.exposedName, conflictJson, ItemStatus.FAILED,
+                "CONSUMPTION_CONFLICT", RuntimeCommitStatus.NOT_COMMITTED.name, tool.provider.providerId, ready.operationId, null,
+            )
+            commitEvents(state, listOf(conflictEv), DurabilityMode.BARRIER_SYNC, exec)
+            outcome.copy(output = conflictJson, status = ItemStatus.FAILED, errorCode = "CONSUMPTION_CONFLICT", commitStatus = RuntimeCommitStatus.NOT_COMMITTED, consumptionReceipts = emptyList())
+        }
+        val doneItem = startedItem.copy(output = coordinator.redactor.redactHostView(finalOutcome.output), status = finalOutcome.status)
         emitBoth(state.sessionId, exec.handle, TurnEvent.ItemCompleted(doneItem))
+        return finalOutcome
     }
 
     internal suspend fun notifySettledToolOutcome(

@@ -15,51 +15,84 @@ fun interface ExtensionContributionSubmitter {
     suspend fun submit(treeId: TreeId, contribution: ExtensionContribution, expectedHeadSeq: Long?): CommitResult
 }
 
+/** Read seam allowing [BoardService] to load durable board events from either [SessionStore] or Ring-1 [ScopedExtensions]. */
+@ExperimentalAgentRuntimeApi
+fun interface BoardEventReader {
+    suspend fun loadEvents(treeId: TreeId, streamId: StreamId, afterSeq: Long): List<StoredEvent>
+}
+
 /**
- * Pure-KMP Unified Board, Roster, and Mailbox built over Ring-1 [ExtensionContribution] and [SessionStore].
+ * Pure-KMP Unified Board, Roster, and Mailbox built over Ring-1 [ExtensionContribution] and [ScopedExtensions]/[SessionStore].
  * Uses an idle-evictable per-tree incremental projection cache (full replay remains the correctness oracle)
  * and unifies wakeups onto durable board events + CAS-fenced wake reservations (zero dangling work items).
  */
 @OptIn(ExperimentalAtomicApi::class)
 @ExperimentalAgentRuntimeApi
-class BoardService(
-    private val store: SessionStore,
+class BoardService private constructor(
+    private val reader: BoardEventReader,
     private val submitter: ExtensionContributionSubmitter,
     val streamId: String = BoardNamespaces.DEFAULT_STREAM,
+    private val boardStreamId: StreamId = StreamId(streamId),
     private val clock: () -> Long = { 0L },
     private val maxCachedTrees: Int = DEFAULT_MAX_CACHED_TREES,
 ) {
-    private val boardStreamId = StreamId(streamId)
+    constructor(
+        store: SessionStore,
+        submitter: ExtensionContributionSubmitter,
+        streamId: String = BoardNamespaces.DEFAULT_STREAM,
+        clock: () -> Long = { 0L },
+        maxCachedTrees: Int = DEFAULT_MAX_CACHED_TREES,
+    ) : this(
+        reader = BoardEventReader { treeId, sid, after -> store.loadEvents(treeId, sid, afterSeq = after) },
+        submitter = submitter, streamId = streamId, boardStreamId = StreamId(streamId), clock = clock, maxCachedTrees = maxCachedTrees,
+    )
+
+    constructor(
+        extensions: ScopedExtensions,
+        streamId: String = BoardNamespaces.DEFAULT_STREAM,
+        clock: () -> Long = { 0L },
+        maxCachedTrees: Int = DEFAULT_MAX_CACHED_TREES,
+    ) : this(
+        reader = BoardEventReader { treeId, sid, after -> readAllFromExtensions(extensions, treeId, ExtensionStream(streamId), sid, after) },
+        submitter = scopedExtensionSubmitter(extensions, ExtensionStream(streamId)),
+        streamId = streamId, boardStreamId = StreamId("ext:$streamId"), clock = clock, maxCachedTrees = maxCachedTrees,
+    )
     private val cacheMutex = Mutex()
     private val cache = LinkedHashMap<TreeId, CachedProjection>()
     private val messageNonce = AtomicLong(0L)
+    internal var beforeAccess: (suspend (TreeId) -> Unit)? = null
 
     private data class CachedProjection(val snapshot: BoardSnapshot, val lastAccessMillis: Long)
 
     /** Returns the latest projected [BoardSnapshot] using incremental `afterSeq` loading. */
-    suspend fun snapshot(treeId: TreeId): BoardSnapshot = cacheMutex.withLock {
-        val now = clock()
-        val cached = cache[treeId]
-        val delta = store.loadEvents(treeId, boardStreamId, afterSeq = cached?.snapshot?.headSeq ?: 0L)
-        val updated = if (cached == null) {
-            BoardProjection.projectStoredEvents(delta)
-        } else if (delta.isEmpty()) {
-            cached.snapshot
-        } else {
-            BoardProjection.foldStoredEvents(cached.snapshot, delta)
+    suspend fun snapshot(treeId: TreeId): BoardSnapshot {
+        beforeAccess?.invoke(treeId)
+        return cacheMutex.withLock {
+            val now = clock()
+            val cached = cache[treeId]
+            val delta = reader.loadEvents(treeId, boardStreamId, cached?.snapshot?.headSeq ?: 0L)
+            val updated = if (cached == null) {
+                BoardProjection.projectStoredEvents(delta)
+            } else if (delta.isEmpty()) {
+                cached.snapshot
+            } else {
+                BoardProjection.foldStoredEvents(cached.snapshot, delta)
+            }
+            cache.remove(treeId)
+            cache[treeId] = CachedProjection(updated, now)
+            while (cache.size > maxCachedTrees) {
+                val eldest = cache.keys.firstOrNull() ?: break
+                cache.remove(eldest)
+            }
+            updated
         }
-        cache.remove(treeId)
-        cache[treeId] = CachedProjection(updated, now)
-        while (cache.size > maxCachedTrees) {
-            val eldest = cache.keys.firstOrNull() ?: break
-            cache.remove(eldest)
-        }
-        updated
     }
 
     /** Full-replay correctness oracle bypassing the incremental cache. */
-    suspend fun fullReplaySnapshot(treeId: TreeId): BoardSnapshot =
-        BoardProjection.projectStoredEvents(store.loadEvents(treeId, boardStreamId))
+    suspend fun fullReplaySnapshot(treeId: TreeId): BoardSnapshot {
+        beforeAccess?.invoke(treeId)
+        return BoardProjection.projectStoredEvents(reader.loadEvents(treeId, boardStreamId, 0L))
+    }
 
     /** Evicts one tree (or all trees when [treeId] is null) from the incremental projection cache. */
     suspend fun evictCache(treeId: TreeId? = null) = cacheMutex.withLock {
@@ -100,6 +133,7 @@ class BoardService(
             put("expectedVersion", expectedVersion); put("updatedAtEpochMillis", clock())
         }.toString()
         val contribution = singleEvent(operationId, BoardNamespaces.BOARD, BoardNamespaces.EVENT_TASK_CLAIMED, payload, expectedHeadSeq = current.headSeq)
+        beforeAccess?.invoke(treeId)
         return when (val result = submitter.submit(treeId, contribution, current.headSeq)) {
             is CommitResult.Committed, is CommitResult.Duplicate -> verifyClaimOutcome(treeId, taskId, claimant)
             is CommitResult.Conflict -> resolveClaimConflict(treeId, taskId, claimant, expectedVersion)
@@ -170,9 +204,24 @@ class BoardService(
         val effectiveOpId = operationId?.takeIf { it.isNotBlank() } ?: "board:msg:$effectiveMsgId"
         val senderName = fromName ?: snap.members[fromMemberId]?.name ?: fromMemberId
         val (resolvedMentions, broadcastAll) = resolveMentions(body, fromMemberId, snap)
-        val resolvedDirected = directedTo?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { raw ->
-            snap.activeMemberByName(raw)?.memberId ?: if (isCoordinatorAlias(raw, treeId)) "coordinator" else raw
-        }
+        val resolvedDirected = if (directedTo != null) {
+            val rawDirected = directedTo.trim().removePrefix("@").trim()
+            if (rawDirected.isEmpty()) {
+                return BoardMutationResult.Rejected(
+                    "BOARD_INVALID_RECIPIENT",
+                    "Directed recipient '$directedTo' cannot be blank.",
+                )
+            }
+            (
+                snap.activeMemberByName(rawDirected)?.memberId
+                    ?: snap.members[rawDirected]?.takeIf { it.state != BoardMemberState.CLOSED }?.memberId
+                    ?: snap.memberBySessionId(rawDirected)?.takeIf { it.state != BoardMemberState.CLOSED }?.memberId
+                    ?: if (isCoordinatorAlias(rawDirected, treeId)) "coordinator" else null
+                ) ?: return BoardMutationResult.Rejected(
+                "BOARD_UNKNOWN_RECIPIENT",
+                "Unknown or closed directed recipient '$rawDirected' in tree '${treeId.value}'.",
+            )
+        } else null
         val payload = buildJsonObject {
             put("messageId", effectiveMsgId); put("fromMemberId", fromMemberId); put("fromName", senderName)
             put("mentions", JsonArray(resolvedMentions.map(::JsonPrimitive)))
@@ -233,6 +282,10 @@ class BoardService(
         reason: String = "closed",
         operationId: String = "board:member:close:$memberId",
     ): BoardMutationResult {
+        val current = snapshot(treeId)
+        if (current.members[memberId]?.state == BoardMemberState.CLOSED) {
+            return BoardMutationResult.Applied(current, current.headSeq, duplicate = true)
+        }
         val payload = buildJsonObject {
             put("memberId", memberId); put("reason", reason); put("recordedAtEpochMillis", clock())
         }.toString()
@@ -318,6 +371,7 @@ class BoardService(
     }
 
     private suspend fun commitMutation(treeId: TreeId, contribution: ExtensionContribution, expectedHeadSeq: Long?): BoardMutationResult {
+        beforeAccess?.invoke(treeId)
         val fenced = if (expectedHeadSeq != null && contribution.expectedHeadSeq == null) contribution.copy(expectedHeadSeq = expectedHeadSeq) else contribution
         return when (val res = submitter.submit(treeId, fenced, expectedHeadSeq ?: fenced.expectedHeadSeq)) {
             is CommitResult.Committed -> snapshot(treeId).let { BoardMutationResult.Applied(it, it.headSeq, false, res.assignedSeqs[boardStreamId] ?: it.headSeq) }
@@ -374,6 +428,51 @@ class BoardService(
             raw == treeId.value || raw.lowercase() in COORDINATOR_ALIASES
 
         private val COORDINATOR_ALIASES: Set<String> = setOf("coordinator", "lead", "root", "parent", "main")
+
+        private fun scopedExtensionSubmitter(
+            extensions: ScopedExtensions,
+            extStream: ExtensionStream,
+        ): ExtensionContributionSubmitter = ExtensionContributionSubmitter { treeId, contribution, expectedHeadSeq ->
+            val expected = expectedHeadSeq ?: contribution.expectedHeadSeq
+            val batch = ExtensionBatch(
+                operationId = OperationId(contribution.operationId),
+                events = contribution.events.map { e ->
+                    ExtensionWrite(extStream, e.namespace, e.eventType, e.payloadJson, e.turnId, e.spanId)
+                },
+                work = contribution.work.map { w ->
+                    WorkMutation.Enqueue(DeliveryId(w.deliveryId), ExtensionStream(w.targetStream), w.kind, w.payloadJson)
+                },
+                expectedHeads = expected?.let { mapOf(extStream to it) }.orEmpty(),
+                durability = contribution.durability,
+            )
+            extensions.commit(treeId, batch)
+        }
+
+        private suspend fun readAllFromExtensions(
+            extensions: ScopedExtensions,
+            treeId: TreeId,
+            extStream: ExtensionStream,
+            physicalStreamId: StreamId,
+            afterSeq: Long,
+        ): List<StoredEvent> {
+            val out = mutableListOf<StoredEvent>()
+            var cursor = afterSeq
+            while (true) {
+                val page = extensions.read(treeId, extStream, afterSeq = cursor, limit = 500)
+                page.records.forEach { r ->
+                    out += StoredEvent(
+                        streamId = physicalStreamId, seq = r.seq, treeRevision = r.seq,
+                        turnId = r.turnId, spanId = r.spanId,
+                        type = "ext.${r.namespace}.${r.eventType}",
+                        recordedAtEpochMillis = r.recordedAtEpochMillis,
+                        payloadJson = r.payloadJson,
+                    )
+                }
+                if (!page.hasMore || page.headSeq <= cursor) break
+                cursor = page.headSeq
+            }
+            return out
+        }
 
         private fun stableContributionDigest(c: ExtensionContribution): String {
             var h = -3750763034362895579L

@@ -1,6 +1,13 @@
-package cc.noharry.agent.appserver.core
+package cc.noharry.agent.appserver.multiagent
 
 import cc.noharry.agent.ApprovalPolicy
+import cc.noharry.agent.appserver.core.ConnectionCeiling
+import cc.noharry.agent.appserver.core.PermissionIntersector
+import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
+import cc.noharry.agent.appserver.core.SandboxMode
+import cc.noharry.agent.appserver.core.SessionPermissionPolicy
+import cc.noharry.agent.appserver.core.TurnEnvironmentFactory
+import cc.noharry.agent.appserver.core.TurnPermissionPolicy
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
 import cc.noharry.agent.appserver.protocol.SandboxMode as ProtocolSandboxMode
@@ -27,11 +34,11 @@ data class SwarmProfileConstraint(
 )
 
 /**
- * Durable persisted authorization record for one persistent Swarm member.
+ * Durable persisted authorization record for one multi-agent child or persistent Swarm member.
  *
- * Persisted inside `.flog` (`member.registered` `authorizationJson`) so crash/restart recovery reconstructs
- * exact bounds without relying on transient in-memory state, and subsequent `@mention` wakes can NEVER
- * widen privileges beyond the persisted authorization or the server's active L1 profile policy.
+ * Persisted inside `.flog` so crash/restart recovery reconstructs exact bounds without relying on
+ * transient in-memory state, and subsequent `@mention` wakes can NEVER widen privileges beyond the
+ * persisted authorization or the server's active L1 profile policy.
  */
 @ExperimentalAppServerApi
 @Serializable
@@ -73,7 +80,7 @@ data class SwarmAuthorization(
         require(maxRoundsPerWake == null || maxRoundsPerWake >= 1) { "maxRoundsPerWake must be >= 1." }
     }
 
-    /** Serializes this authorization deterministically for `.flog` `member.registered` persistence. */
+    /** Serializes this authorization deterministically for `.flog` persistence. */
     fun encodeJson(): String = ProtocolJson.encodeToString(serializer(), this)
 
     /** Fails closed when the authorization lifetime has expired or wake budget has been exhausted. */
@@ -177,7 +184,7 @@ data class SwarmAuthorization(
             val effectiveMaxDepth = minOf(maxDepth.coerceIn(0, HARD_MAX_DEPTH), parentAuth?.maxDepth ?: HARD_MAX_DEPTH)
             val depth = (parentAuth?.depth ?: 0) + 1
             val canSpawn = (parentAuth?.canSpawn ?: true) && presetBase.canSpawn &&
-                (profileConstraint?.canSpawn ?: true) && depth <= effectiveMaxDepth && depth < HARD_MAX_DEPTH
+                (profileConstraint?.canSpawn ?: true) && depth < effectiveMaxDepth && depth < HARD_MAX_DEPTH
             val allowShell = profilePolicy.shellEnabled && (parentCeiling?.shellEnabled ?: true) &&
                 (parentAuth?.allowShell ?: true) && presetBase.allowShell && (profileConstraint?.allowShell ?: true)
             val allowFileEdit = profilePolicy.fileEditEnabled && (parentCeiling?.fileEditEnabled ?: true) &&
@@ -234,7 +241,7 @@ data class SwarmAuthorization(
             if (!allowShell) deniedTools = PermissionIntersector.unionToolDenyLists(deniedTools, SHELL_DENY_TOOLS)
             if (!allowFileEdit) deniedTools = PermissionIntersector.unionToolDenyLists(deniedTools, FILE_EDIT_DENY_TOOLS)
             if (!canSpawn) deniedTools = PermissionIntersector.unionToolDenyLists(deniedTools, SPAWN_DENY_TOOLS)
-            val allowedProviders = PermissionIntersector.intersectToolAllowLists(parentAuth?.allowedProviderIds, profileConstraint?.allowedProviderIds)
+            val allowedProviders = PermissionIntersector.intersectProviderAllowLists(parentAuth?.allowedProviderIds, profileConstraint?.allowedProviderIds)
             val deniedProviders = PermissionIntersector.unionToolDenyLists(parentAuth?.deniedProviderIds.orEmpty(), profileConstraint?.deniedProviderIds.orEmpty())
             return ToolBounds(domains, allowedTools, deniedTools, allowedProviders, deniedProviders)
         }
@@ -270,7 +277,7 @@ data class SwarmAuthorization(
                 allowedDomains = PermissionIntersector.intersectDomains(domains, profileConstraint?.allowedDomains),
                 allowedTools = PermissionIntersector.intersectToolAllowLists(turnPolicy?.allowedTools, profileConstraint?.allowedTools),
                 deniedTools = PermissionIntersector.unionToolDenyLists(turnPolicy?.deniedTools.orEmpty(), profileConstraint?.deniedTools.orEmpty()),
-                allowedProviderIds = PermissionIntersector.intersectToolAllowLists(turnPolicy?.allowedProviderIds, profileConstraint?.allowedProviderIds),
+                allowedProviderIds = PermissionIntersector.intersectProviderAllowLists(turnPolicy?.allowedProviderIds, profileConstraint?.allowedProviderIds),
                 deniedProviderIds = PermissionIntersector.unionToolDenyLists(turnPolicy?.deniedProviderIds.orEmpty(), profileConstraint?.deniedProviderIds.orEmpty()),
                 modelProviderId = profileConstraint?.modelProviderId,
                 modelId = profileConstraint?.modelId,
@@ -305,22 +312,14 @@ data class SwarmAuthorization(
             )
         }
 
-        private fun intersectApproval(
-            profile: ApprovalPolicy,
-            parentCeiling: ApprovalPolicy?,
-            parentAuth: ApprovalMode?,
-        ): ApprovalPolicy {
+        private fun intersectApproval(profile: ApprovalPolicy, parentCeiling: ApprovalPolicy?, parentAuth: ApprovalMode?): ApprovalPolicy {
             var eff = profile
             parentCeiling?.let { eff = PermissionIntersector.stricterApproval(eff, it) }
             parentAuth?.let { eff = PermissionIntersector.stricterApproval(eff, TurnEnvironmentFactory.toApprovalPolicy(it)) }
             return eff
         }
 
-        private fun intersectSandbox(
-            profile: SandboxMode,
-            parentCeiling: SandboxMode?,
-            parentAuth: ProtocolSandboxMode?,
-        ): SandboxMode {
+        private fun intersectSandbox(profile: SandboxMode, parentCeiling: SandboxMode?, parentAuth: ProtocolSandboxMode?): SandboxMode {
             var eff = profile
             parentCeiling?.let { eff = PermissionIntersector.stricterSandbox(eff, it) }
             parentAuth?.let { eff = PermissionIntersector.stricterSandbox(eff, TurnEnvironmentFactory.toSandboxMode(it)) }
@@ -340,15 +339,11 @@ data class SwarmAuthorization(
         }
 
         private fun minPositive(a: Long?, b: Long?): Long? = when {
-            a == null -> b
-            b == null -> a
-            else -> minOf(a, b)
+            a == null -> b; b == null -> a; else -> minOf(a, b)
         }
 
         private fun minPositiveInt(a: Int?, b: Int?): Int? = when {
-            a == null -> b
-            b == null -> a
-            else -> minOf(a, b)
+            a == null -> b; b == null -> a; else -> minOf(a, b)
         }
     }
 }

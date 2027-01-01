@@ -219,6 +219,7 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.AndroidAppServerHost
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
+import cc.noharry.agent.appserver.plugin.PluginGrant
 
 /** Starts the canonical app server as a notes assistant when the process starts, before any screen or service. */
 class NotesApplication : Application() {
@@ -249,6 +250,7 @@ private fun applyBuiltModel(base: AppServerConfig): AppServerConfig = AppServerC
     toolProviders = base.toolProviders,
     completionHooks = listOf(AskBeforeSavingSecrets),
     plugins = base.plugins,
+    pluginGrants = mapOf("note-stats" to PluginGrant.hostToolPlugin()),
 )
 
 private const val NOTES_INSTRUCTIONS =
@@ -565,6 +567,7 @@ class TimerRequestReceiver : BroadcastReceiver() {
 import android.content.Context
 import android.util.Log
 import cc.noharry.agent.appserver.AndroidAppServerHost
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.appserver.protocol.ApprovalDecision
 import cc.noharry.agent.appserver.protocol.ApprovalRequestParams
 import cc.noharry.agent.appserver.protocol.ApprovalRespondParams
@@ -627,7 +630,10 @@ object HabitsAgent {
             val host = AndroidAppServerHost.activeOrNull() ?: installHabitsHost(context)
             host.start()
             if (on) {
-                if (id == HabitListPlugin.PLUGIN_ID) host.server.installPlugin(HabitListPlugin(context.applicationContext ?: context))
+                if (id == HabitListPlugin.PLUGIN_ID) {
+                    host.server.uninstallPlugin(id)
+                    host.server.installPlugin(HabitListPlugin(context.applicationContext ?: context), PluginGrant.hostToolPlugin())
+                }
             } else {
                 host.server.uninstallPlugin(id)
             }
@@ -698,6 +704,7 @@ import org.json.JSONObject
 /** Canonical [AppServerPlugin] counting note words and contributing a rule block. */
 class NoteStatsPlugin(private val context: Context) : AppServerPlugin {
     override val pluginId: String = "note-stats"
+    override val isSigned: Boolean = true
 
     override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
         registrar.addToolProvider(NoteStats(context))
@@ -737,6 +744,7 @@ A dynamically toggleable plugin with live per-turn context (`HabitListPlugin`):
  */
 class HabitListPlugin(private val context: Context) : AppServerPlugin {
     override val pluginId: String = PLUGIN_ID
+    override val isSigned: Boolean = true
 
     override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
         registrar.addToolProvider(HabitList(context))
@@ -769,7 +777,7 @@ Installing and removing a plugin at runtime (`TimerAgent`):
 suspend fun installMeasures(app: Context): String = turns.withLock {
     val host = AndroidAppServerHost.activeOrNull() ?: installTimerHost(app)
     host.start()
-    val ok = host.server.installPlugin(KitchenMeasuresPlugin)
+    val ok = host.server.installPlugin(KitchenMeasuresPlugin, PluginGrant.hostToolPlugin())
     if (ok) "installed ${KitchenMeasuresPlugin.pluginId}" else "not installed"
 }
 

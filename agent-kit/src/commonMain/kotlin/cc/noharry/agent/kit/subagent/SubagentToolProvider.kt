@@ -2,9 +2,14 @@
 
 package cc.noharry.agent.kit.subagent
 
+import cc.noharry.agent.AgentRuntime
+import cc.noharry.agent.kit.execution.AssignmentRecord
+import cc.noharry.agent.kit.execution.AssignmentSpec
+import cc.noharry.agent.kit.execution.ChildExecutionBindingFactory
+import cc.noharry.agent.kit.execution.ChildExecutionService
+import cc.noharry.agent.kit.execution.DeliveryClaimOutcome
+import cc.noharry.agent.kit.execution.ExecutionMode
 import cc.noharry.agent.session.SessionId
-import cc.noharry.agent.session.SubagentHost
-import cc.noharry.agent.session.TurnExecutionBinding
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
@@ -15,6 +20,8 @@ import cc.noharry.agent.spi.ToolInitializeContext
 import cc.noharry.agent.spi.ToolInitializeResult
 import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.ToolProviderStatus
+import cc.noharry.agent.store.OperationId
+import cc.noharry.agent.store.TreeId
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -22,35 +29,24 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
- * Pure-KMP Ring-2 [ToolProvider] exposing complete subagent lifecycle tools (`spawn_subagent`,
- * `await_subagent`, `steer_subagent`, `close_subagent`, `list_subagents`) over Ring-1 [SubagentHost],
- * enforcing [AgentPreset] capabilities, `maxDepth` (default 1, hard cap 2), and `maxConcurrentSubagents` (default 6).
+ * Pure-KMP Ring-2 [ToolProvider] exposing one-shot subagent lifecycle tools (`spawn_subagent`,
+ * `await_subagent`, `steer_subagent`, `close_subagent`, `list_subagents`) over the unified
+ * Ring-2 [ChildExecutionService] and Ring-1's frozen syscall table — with atomic BC-3
+ * `ConsumptionReceipt` acknowledgment on `await_subagent`.
  */
 @ExperimentalAgentRuntimeApi
 class SubagentToolProvider(
-    private val host: SubagentHost,
-    private val childBindingFactory: (suspend (
-        parentSessionId: SessionId,
-        parentTurnId: TurnId?,
-        childSessionId: SessionId,
-        childTurnId: TurnId,
-    ) -> TurnExecutionBinding?)? = null,
+    private val runtime: AgentRuntime,
+    private val executionService: ChildExecutionService,
     override val providerId: String = DEFAULT_PROVIDER_ID,
-    private val maxDepthOverride: Int? = null,
-    private val maxConcurrentOverride: Int? = null,
-    private val presetBindingFactory: (suspend (
-        parentSessionId: SessionId,
-        parentTurnId: TurnId?,
-        childSessionId: SessionId,
-        childTurnId: TurnId,
-        policy: AgentProfilePolicy,
-    ) -> TurnExecutionBinding?)? = null,
     private val hostCeiling: AgentHostProfileCeiling = AgentHostProfileCeiling(),
+    private val bindingFactory: ChildExecutionBindingFactory? = null,
+    private val policyInterceptor: (suspend (SessionId, AgentPreset, AgentProfilePolicy) -> AgentProfilePolicy)? = null,
 ) : ToolProvider {
-    // High concurrency guarantees concurrent `await_subagent` calls never starve `spawn_subagent` permits.
     override val providerConcurrency: ProviderConcurrencyDeclaration =
         ProviderConcurrencyDeclaration.threadSafe(64)
 
@@ -63,136 +59,153 @@ class SubagentToolProvider(
         val args = runCatching { Json.parseToJsonElement(argumentsJson) as? JsonObject }.getOrNull()
             ?: return failure("INVALID_ARGUMENTS", "Tool arguments must be a JSON object.")
         val parentSessionId = SessionId(context.sessionId)
-        return when (toolName) {
-            TOOL_SPAWN -> handleSpawn(parentSessionId, args, context)
-            TOOL_AWAIT -> handleAwait(parentSessionId, args)
-            TOOL_STEER -> handleSteer(parentSessionId, args)
-            TOOL_CLOSE -> handleClose(parentSessionId, args)
-            TOOL_LIST -> handleList(parentSessionId)
-            else -> failure("UNKNOWN_TOOL", "Unknown subagent tool '$toolName'.")
+        val treeId = runCatching { runtime.sessionTree.inspect(parentSessionId).treeId }.getOrNull()
+            ?: return failure("SESSION_NOT_FOUND", "Unknown session '${parentSessionId.value}'.")
+        return try {
+            when (toolName) {
+                TOOL_SPAWN -> handleSpawn(parentSessionId, args, context)
+                TOOL_AWAIT -> handleAwait(treeId, parentSessionId, args, context)
+                TOOL_STEER -> handleSteer(treeId, parentSessionId, args)
+                TOOL_CLOSE -> handleClose(treeId, parentSessionId, args)
+                TOOL_LIST -> handleList(treeId, parentSessionId)
+                else -> failure("UNKNOWN_TOOL", "Unknown subagent tool '$toolName'.")
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: Throwable) {
+            val msg = err.message ?: err::class.simpleName ?: "Subagent error."
+            val code = if ("exceeds maxDepth" in msg) "MAX_SUBAGENT_DEPTH_EXCEEDED" else "SUBAGENT_TOOL_ERROR"
+            failure(code, msg)
         }
     }
 
-    private suspend fun handleSpawn(
-        parentSessionId: SessionId,
-        args: JsonObject,
-        context: ToolCallContext,
-    ): ToolCallResult {
+    private suspend fun handleSpawn(parentSessionId: SessionId, args: JsonObject, ctx: ToolCallContext): ToolCallResult {
         val prompt = args.str("prompt") ?: return failure("MISSING_PROMPT", "'prompt' is required.")
         val preset = args.str("preset")?.let {
             AgentPresets.parsePreset(it) ?: return failure("INVALID_PRESET", "Unsupported preset '$it'. Expected explorer, worker, or verifier.")
         } ?: AgentPreset.WORKER
-        checkSpawnLimits(parentSessionId)?.let { return it }
-        val policy = AgentProfileLoader.resolveProfile(preset, hostCeiling = hostCeiling)
-        val callId = context.operationId.takeIf(String::isNotBlank) ?: context.requestId.ifBlank { "subagent-call" }
-        val parentTurnId = context.turnId ?: context.requestId.takeIf(String::isNotBlank)?.let(::TurnId)
-        val effectiveFactory: (suspend (SessionId, TurnId?, SessionId, TurnId) -> TurnExecutionBinding?)? = when {
-            presetBindingFactory != null -> { p, pt, c, ct -> presetBindingFactory.invoke(p, pt, c, ct, policy) }
-            childBindingFactory != null -> childBindingFactory
-            else -> null
-        }
-        val outcome = try {
-            host.spawnSubagent(parentSessionId, callId, prompt, args.str("label"), parentTurnId = parentTurnId, bindingFactory = effectiveFactory)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            return failure("SUBAGENT_SPAWN_FAILED", err.message ?: err::class.simpleName ?: "Spawn failed.")
-        }
+        val basePolicy = AgentProfileLoader.resolveProfile(preset, hostCeiling = hostCeiling)
+        val policy = policyInterceptor?.invoke(parentSessionId, preset, basePolicy) ?: basePolicy
+        val label = args.str("label")
+        val callOp = ctx.operationId.takeIf(String::isNotBlank) ?: "${ctx.requestId}:${ctx.runId}"
+        val parentTurnId = ctx.turnId ?: ctx.requestId.takeIf(String::isNotBlank)?.let(::TurnId)
+        val spec = AssignmentSpec(
+            operationId = OperationId("subagent:spawn:${parentSessionId.value.length}:${parentSessionId.value}:$callOp"),
+            parentSessionId = parentSessionId,
+            mode = ExecutionMode.ONE_SHOT,
+            displayName = label ?: "${preset.name.lowercase()}-task",
+            preset = preset,
+            brief = prompt,
+            initialPrompt = prompt,
+            label = label,
+            policy = policy,
+            deliveryNamespace = providerId,
+            parentTurnId = parentTurnId,
+        )
+        val record = executionService.launchAssignment(spec, bindingFactoryOverride = bindingFactory)
         val payload = buildJsonObject {
-            put("ok", true); put("child_session_id", outcome.childSessionId.value)
-            put("local_id", outcome.localId); put("preset", preset.name)
+            put("ok", true); put("assignment_id", record.assignmentId)
+            put("child_session_id", record.childSessionId); put("handle", record.handle)
+            put("local_id", record.handle); put("preset", record.preset.name)
         }.toString()
         return ToolCallResult(success = true, resultJson = payload)
     }
 
-    private suspend fun checkSpawnLimits(parentSessionId: SessionId): ToolCallResult? {
-        val maxDepth = (maxDepthOverride ?: host.maxSubagentDepth).coerceIn(0, AgentProfilePolicy.MAX_SPAWN_DEPTH_HARD_CAP)
-        val nextDepth = parentSessionId.value.count { it == ':' } + 1
-        if (nextDepth > maxDepth) {
-            return failure("MAX_SUBAGENT_DEPTH_EXCEEDED", "Subagent depth $nextDepth exceeds configured maxDepth=$maxDepth.")
+    private suspend fun handleAwait(
+        treeId: TreeId,
+        parentSessionId: SessionId,
+        args: JsonObject,
+        ctx: ToolCallContext,
+    ): ToolCallResult {
+        val target = resolveAssignment(treeId, args)
+            ?: return failure("SUBAGENT_NOT_FOUND", "No subagent found matching requested identifier.")
+        if (!isOwnedOneShot(treeId, parentSessionId, target)) {
+            return failure("UNAUTHORIZED_SUBAGENT_ACCESS", "Subagent '${target.assignmentId}' does not belong to this session.")
         }
-        val maxConcurrent = (maxConcurrentOverride ?: host.maxConcurrentSubagents).coerceAtLeast(1)
-        val activeCount = try {
-            host.listSubagents(parentSessionId).count { it.active }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            return failure("SUBAGENT_LIST_FAILED", err.message ?: "Failed to check active subagent count.")
-        }
-        return if (activeCount >= maxConcurrent) {
-            failure("MAX_CONCURRENT_SUBAGENTS_EXCEEDED", "Active subagents ($activeCount) reached maxConcurrentSubagents=$maxConcurrent.")
+        val timeoutMs = args.long("timeout_seconds")?.coerceAtLeast(1L)?.times(1_000L)
+        val result = executionService.awaitAssignment(treeId, target.assignmentId, timeoutMs)
+            ?: return failure("SUBAGENT_TIMEOUT", "Subagent '${target.assignmentId}' did not finish before timeout.")
+        val inv = ctx.invocationRef
+        val receipt = if (inv != null && target.deliveryNamespace == providerId) {
+            val claimToken = "ack:${ctx.turnId?.value ?: ctx.requestId}:${inv.operationId.ifBlank { inv.callId }}"
+            when (val claim = executionService.claimDeliveryForConsumptionResult(treeId, target.assignmentId, parentSessionId.value, claimToken, expectedAttemptId = result.attemptId)) {
+                is DeliveryClaimOutcome.Claimed -> claim.claim.toConsumptionReceipt(inv, completeWork = true)
+                DeliveryClaimOutcome.NoPendingDelivery -> null
+                is DeliveryClaimOutcome.Failed -> return failure("DELIVERY_CLAIM_FAILED", "Failed to claim delivery ACK for '${target.assignmentId}': ${claim.code} (${claim.reason})")
+            }
         } else null
-    }
-
-    private suspend fun handleAwait(parentSessionId: SessionId, args: JsonObject): ToolCallResult {
-        val childId = args.str("child_session_id")
-            ?: return failure("MISSING_CHILD_SESSION_ID", "'child_session_id' is required.")
-        val result = host.awaitSubagent(parentSessionId, SessionId(childId))
-            ?: return failure("SUBAGENT_NOT_FOUND", "No subagent found with id '$childId'.")
         val payload = buildJsonObject {
-            put("ok", true); put("child_session_id", result.childSessionId.value)
-            put("local_id", result.localId); put("status", result.status.name); put("output", result.output)
+            put("ok", true); put("assignment_id", target.assignmentId)
+            put("child_session_id", result.childSessionId); put("handle", target.handle)
+            put("local_id", target.handle); put("status", result.status.name)
+            put("output", result.effectiveOutput()); put("completion_origin", result.completionOrigin)
+            result.errorCode?.let { put("error_code", it) }
             result.errorMessage?.let { put("error", it) }
+            result.missingResultReason?.let { put("missing_result_reason", it) }
         }.toString()
-        return ToolCallResult(success = true, resultJson = payload)
+        return ToolCallResult(success = true, resultJson = payload, consumptionReceipts = listOfNotNull(receipt))
     }
 
-    private suspend fun handleSteer(parentSessionId: SessionId, args: JsonObject): ToolCallResult {
-        val childId = args.str("child_session_id")
-            ?: return failure("MISSING_CHILD_SESSION_ID", "'child_session_id' is required.")
+    private suspend fun handleSteer(treeId: TreeId, parentSessionId: SessionId, args: JsonObject): ToolCallResult {
+        val target = resolveAssignment(treeId, args)
+            ?: return failure("SUBAGENT_NOT_FOUND", "No subagent found matching requested identifier.")
+        if (!isOwnedOneShot(treeId, parentSessionId, target)) {
+            return failure("UNAUTHORIZED_SUBAGENT_ACCESS", "Subagent '${target.assignmentId}' does not belong to this session.")
+        }
         val message = args.str("message") ?: return failure("MISSING_MESSAGE", "'message' is required.")
-        val result = try {
-            host.steerSubagent(parentSessionId, SessionId(childId), message)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            return failure("SUBAGENT_STEER_FAILED", err.message ?: "Steer failed.")
-        }
+        val res = executionService.steerAssignment(treeId, parentSessionId, target.assignmentId, message)
         val payload = buildJsonObject {
-            put("ok", true); put("child_session_id", childId); put("result", result.name)
+            put("ok", true); put("assignment_id", target.assignmentId)
+            put("child_session_id", target.childSessionId); put("result", res.name)
         }.toString()
         return ToolCallResult(success = true, resultJson = payload)
     }
 
-    private suspend fun handleClose(parentSessionId: SessionId, args: JsonObject): ToolCallResult {
-        val childId = args.str("child_session_id")
-            ?: return failure("MISSING_CHILD_SESSION_ID", "'child_session_id' is required.")
-        val reason = args.str("reason") ?: "Closed by parent"
-        val closed = try {
-            host.closeSubagent(parentSessionId, SessionId(childId), reason)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            return failure("SUBAGENT_CLOSE_FAILED", err.message ?: "Close failed.")
+    private suspend fun handleClose(treeId: TreeId, parentSessionId: SessionId, args: JsonObject): ToolCallResult {
+        val target = resolveAssignment(treeId, args)
+            ?: return failure("SUBAGENT_NOT_FOUND", "No subagent found matching requested identifier.")
+        if (!isOwnedOneShot(treeId, parentSessionId, target)) {
+            return failure("UNAUTHORIZED_SUBAGENT_ACCESS", "Subagent '${target.assignmentId}' does not belong to this session.")
         }
+        val reason = args.str("reason") ?: "Closed by parent"
+        val closed = executionService.cancelAssignment(treeId, target.assignmentId, reason)
         return if (closed) {
-            ToolCallResult(true, buildJsonObject { put("ok", true); put("child_session_id", childId); put("closed", true) }.toString())
+            ToolCallResult(true, buildJsonObject { put("ok", true); put("assignment_id", target.assignmentId); put("child_session_id", target.childSessionId); put("closed", true) }.toString())
         } else {
-            failure("SUBAGENT_NOT_FOUND", "No active or closable subagent found with id '$childId'.")
+            failure("SUBAGENT_NOT_FOUND", "No closable subagent found.")
         }
     }
 
-    private suspend fun handleList(parentSessionId: SessionId): ToolCallResult {
-        val items = try {
-            host.listSubagents(parentSessionId)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            return failure("SUBAGENT_LIST_FAILED", err.message ?: "List failed.")
-        }
+    private fun isOwnedOneShot(treeId: TreeId, caller: SessionId, target: AssignmentRecord): Boolean =
+        target.mode == ExecutionMode.ONE_SHOT && target.parentSessionId == caller.value
+
+    private suspend fun handleList(treeId: TreeId, parentSessionId: SessionId): ToolCallResult {
+        val items = executionService.listAssignments(treeId, parentSessionId, includeLegacy = true)
+            .filter { it.mode == ExecutionMode.ONE_SHOT }
         val payload = buildJsonObject {
             put("ok", true)
             put("subagents", buildJsonArray {
-                items.forEach { info ->
+                items.forEach { a ->
                     add(buildJsonObject {
-                        put("child_session_id", info.childSessionId.value); put("local_id", info.localId)
-                        info.label?.let { put("label", it) }; put("active", info.active)
-                        info.status?.let { put("status", it.name) }; put("persistent", info.persistent)
+                        put("assignment_id", a.assignmentId); put("child_session_id", a.childSessionId)
+                        put("handle", a.handle); put("local_id", a.handle)
+                        a.label?.let { put("label", it) }; put("active", a.isActive)
+                        put("state", a.state.name)
+                        a.latestResult?.status?.let { put("status", it.name) }
+                        put("persistent", a.mode == ExecutionMode.PERSISTENT)
                     })
                 }
             })
         }.toString()
         return ToolCallResult(success = true, resultJson = payload)
+    }
+
+    private suspend fun resolveAssignment(treeId: TreeId, args: JsonObject): AssignmentRecord? {
+        val snap = executionService.snapshot(treeId)
+        args.str("assignment_id")?.let { snap.assignments[it] }?.let { return it }
+        args.str("child_session_id")?.let { snap.byChildSessionId(SessionId(it)) }?.let { return it }
+        args.str("handle")?.let { snap.byHandle(it) }?.let { return it }
+        return null
     }
 
     private fun failure(code: String, message: String): ToolCallResult = ToolCallResult(
@@ -202,6 +215,8 @@ class SubagentToolProvider(
 
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 
     companion object {
         const val DEFAULT_PROVIDER_ID: String = "subagent"
@@ -214,31 +229,31 @@ class SubagentToolProvider(
         private val DESCRIPTORS: List<ToolDescriptor> = listOf(
             ToolDescriptor(
                 name = TOOL_SPAWN,
-                description = "Spawn an isolated child subagent for a focused, self-contained subtask (parallel research, independent file/module edits, or independent review/verification). Batch multiple spawn_subagent calls in one turn to run in parallel, then collect results with await_subagent. Presets: worker (read/write/shell, shares parent tool prefix for high cache hit), explorer (read-only), verifier (read + verification).",
+                description = "Spawn an isolated one-shot child subagent for a focused, self-contained subtask. Batch multiple spawn_subagent calls in one turn to run in parallel, then collect results with await_subagent. Presets: worker (read/write/shell), explorer (read-only), verifier (read + verification).",
                 inputSchemaJson = """{"type":"object","properties":{"prompt":{"type":"string"},"label":{"type":"string"},"preset":{"type":"string","enum":["explorer","worker","verifier"]}},"required":["prompt"],"additionalProperties":false}""",
                 effectKind = "MUTATING",
             ),
             ToolDescriptor(
                 name = TOOL_AWAIT,
-                description = "Wait for a child subagent created by spawn_subagent (not swarm_add) to finish and return its final output and status.",
-                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"}},"required":["child_session_id"],"additionalProperties":false}""",
-                effectKind = "READ_ONLY",
+                description = "Wait for a one-shot child subagent (by child_session_id or assignment_id) to settle, return its authoritative result, and atomically acknowledge delivery.",
+                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"},"assignment_id":{"type":"string"},"handle":{"type":"string"},"timeout_seconds":{"type":"integer"}},"additionalProperties":false}""",
+                effectKind = "MUTATING",
             ),
             ToolDescriptor(
                 name = TOOL_STEER,
                 description = "Deliver a live steering message to an active child subagent.",
-                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"},"message":{"type":"string"}},"required":["child_session_id","message"],"additionalProperties":false}""",
+                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"},"assignment_id":{"type":"string"},"handle":{"type":"string"},"message":{"type":"string"}},"required":["message"],"additionalProperties":false}""",
                 effectKind = "MUTATING",
             ),
             ToolDescriptor(
                 name = TOOL_CLOSE,
-                description = "Interrupt and close a child subagent session.",
-                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"},"reason":{"type":"string"}},"required":["child_session_id"],"additionalProperties":false}""",
+                description = "Interrupt and permanently close a child subagent session.",
+                inputSchemaJson = """{"type":"object","properties":{"child_session_id":{"type":"string"},"assignment_id":{"type":"string"},"handle":{"type":"string"},"reason":{"type":"string"}},"additionalProperties":false}""",
                 effectKind = "MUTATING",
             ),
             ToolDescriptor(
                 name = TOOL_LIST,
-                description = "List child subagent sessions owned by the current session.",
+                description = "List one-shot child subagent assignments owned by the current session.",
                 inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
                 effectKind = "READ_ONLY",
             ),

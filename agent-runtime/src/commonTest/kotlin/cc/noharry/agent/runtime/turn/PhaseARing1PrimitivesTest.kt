@@ -10,6 +10,8 @@ import cc.noharry.agent.runtime.DefaultAgentRuntime
 import cc.noharry.agent.runtime.RuntimeConfig
 import cc.noharry.agent.session.CompletionDecision
 import cc.noharry.agent.session.CompletionHook
+import cc.noharry.agent.session.CreateChildRequest
+import cc.noharry.agent.session.ExecutionLimits
 import cc.noharry.agent.session.ExtensionContribution
 import cc.noharry.agent.session.ExtensionEventRecord
 import cc.noharry.agent.session.SessionEvent
@@ -27,6 +29,7 @@ import cc.noharry.agent.spi.model.ModelEvent
 import cc.noharry.agent.spi.model.ModelRequest
 import cc.noharry.agent.store.CommitResult
 import cc.noharry.agent.store.MemorySessionStore
+import cc.noharry.agent.store.OperationId
 import cc.noharry.agent.store.StoredEvent
 import cc.noharry.agent.store.StreamId
 import cc.noharry.agent.store.TreeId
@@ -56,17 +59,18 @@ class PhaseARing1PrimitivesTest {
             RuntimeConfig(modelClient = simpleModel { listOf(ModelEvent.TextDelta("reply-${++turnNum}"), ModelEvent.Completed) }),
         )
         val parent = runtime.createSession(SessionOptions(sessionId = SessionId("root-p"), workspaceId = "ws-1"))
-        val child = runtime.createChildSession(
-            parent.id,
-            label = "worker-a",
-            options = SessionOptions(approvalPolicy = ApprovalPolicy.DENY_ALL, instructions = "Stay focused"),
-        )
-        assertTrue(child.id.value.startsWith("root-p:sub-1"))
-        val listed = runtime.listSubagents(parent.id)
-        assertEquals(1, listed.size)
-        assertTrue(listed.single().persistent)
-        assertFalse(listed.single().active)
-        assertNull(runtime.awaitSubagent(parent.id, child.id))
+        val childNode = runtime.sessionTree.createChild(
+            CreateChildRequest(
+                operationId = OperationId("create-worker-a"),
+                parentId = parent.id,
+                options = SessionOptions(title = "worker-a", approvalPolicy = ApprovalPolicy.DENY_ALL, instructions = "Stay focused"),
+            ),
+        ).node
+        val child = runtime.openSession(childNode.sessionId)
+        assertTrue(child.id != parent.id && childNode.treeId == TreeId(parent.id.value))
+        assertEquals(parent.id, childNode.parentId)
+        assertEquals(listOf(child.id), runtime.sessionTree.listChildren(parent.id).items.map { it.sessionId })
+        assertEquals(0, runtime.executionSupervisor.resources(parent.id).runningChildTurns)
 
         val r1 = child.startTurn(TurnInput.text("turn 1")).await()
         val r2 = child.startTurn(TurnInput.text("turn 2")).await()
@@ -75,7 +79,6 @@ class PhaseARing1PrimitivesTest {
         assertEquals(TurnStatus.COMPLETED, r2.status)
         assertEquals("reply-2", r2.finalResponse)
         assertEquals(ApprovalPolicy.DENY_ALL, runtime.openSession(child.id).snapshot().summary.approvalPolicy)
-        assertNull(runtime.awaitSubagent(parent.id, child.id))
         runtime.shutdown()
     }
 
@@ -99,21 +102,20 @@ class PhaseARing1PrimitivesTest {
             ),
         )
         val parent = runtime.createSession(SessionOptions(sessionId = SessionId("parent-live")))
-        val oneShot = runtime.spawnSubagent(parent.id, callId = "c1", prompt = "one-shot", label = "s1")
-        val persistent = runtime.createChildSession(parent.id, label = "p1")
-        val persistentHandle = persistent.startTurn(TurnInput.text("persist-run"))
+        val child1 = runtime.openSession(runtime.sessionTree.createChild(CreateChildRequest(OperationId("c1"), parent.id, SessionOptions(title = "s1"))).node.sessionId)
+        val child2 = runtime.openSession(runtime.sessionTree.createChild(CreateChildRequest(OperationId("c2"), parent.id, SessionOptions(title = "p1"))).node.sessionId)
+        val h1 = child1.startTurn(TurnInput.text("one-shot"))
+        val h2 = child2.startTurn(TurnInput.text("persist-run"))
         oneShotStarted.await()
         persistentStarted.await()
 
         val parentRes = parent.startTurn(TurnInput.text("new parent turn")).await()
         assertEquals(TurnStatus.COMPLETED, parentRes.status)
-        assertTrue(runtime.subagents.isChildJobActive(oneShot.childSessionId))
-        assertTrue(runtime.turnEngine.isSessionActive(persistent.id))
-        assertFalse(runtime.subagents.isChildSettled(TreeId(parent.id.value), parent.id, oneShot.childSessionId))
+        assertEquals(2, runtime.executionSupervisor.resources(parent.id).runningChildTurns)
 
         releaseChildren.complete(Unit)
-        assertEquals("one-shot-ok", runtime.awaitSubagent(parent.id, oneShot.childSessionId)?.output)
-        assertEquals("persist-ok", persistentHandle.await().finalResponse)
+        assertEquals("one-shot-ok", h1.await().finalResponse)
+        assertEquals("persist-ok", h2.await().finalResponse)
         runtime.shutdown()
     }
 
@@ -261,8 +263,10 @@ class PhaseARing1PrimitivesTest {
     }
 
     @Test
-    fun subagentControlsSteerCloseListAndDepthGuardrails() = runTest {
-        assertFailsWith<IllegalArgumentException> { RuntimeConfig(modelClient = simpleModel { emptyList() }, maxSubagentDepth = 3) }
+    fun sessionTreeControlsSteerCloseSubtreeAndDepthGuardrails() = runTest {
+        assertFailsWith<IllegalArgumentException> {
+            RuntimeConfig(modelClient = simpleModel { emptyList() }, maxSubagentDepth = ExecutionLimits.SAFETY_MAX_DEPTH + 1)
+        }
         val store = MemorySessionStore()
         val childStarted = CompletableDeferred<Unit>()
         val releaseChild = CompletableDeferred<Unit>()
@@ -279,25 +283,25 @@ class PhaseARing1PrimitivesTest {
             ),
         )
         val root = runtime.createSession(SessionOptions(sessionId = SessionId("r-ctrl")))
-        val spawned = runtime.spawnSubagent(root.id, "c1", "work", label = "w1")
+        val child1 = runtime.openSession(runtime.sessionTree.createChild(CreateChildRequest(OperationId("c1"), root.id, SessionOptions(title = "w1"))).node.sessionId)
+        val h1 = child1.startTurn(TurnInput.text("work"))
         childStarted.await()
-        assertFailsWith<IllegalStateException> { runtime.spawnSubagent(spawned.childSessionId, "c2", "deep") }
-        assertFailsWith<IllegalStateException> { runtime.createChildSession(spawned.childSessionId, "deep-p") }
-        assertEquals(SteerResult.ACCEPTED, runtime.steerSubagent(root.id, spawned.childSessionId, "steer-msg"))
-        assertEquals(SteerResult.NOT_RUNNING, runtime.steerSubagent(root.id, SessionId("unrelated"), "nope"))
+        assertFailsWith<IllegalArgumentException> { runtime.sessionTree.createChild(CreateChildRequest(OperationId("c2"), child1.id)) }
+        assertEquals(SteerResult.ACCEPTED, h1.steer(TurnInput.text("steer-msg")))
         releaseChild.complete(Unit)
-        assertEquals("steered-ok", runtime.awaitSubagent(root.id, spawned.childSessionId)?.output)
+        assertEquals("steered-ok", h1.await().finalResponse)
 
         val slowStarted = CompletableDeferred<Unit>()
         val never = CompletableDeferred<Unit>()
-        val slow = runtime.spawnSubagent(
-            root.id, "c3", "hang", label = "w2",
+        val slowChild = runtime.openSession(runtime.sessionTree.createChild(CreateChildRequest(OperationId("c3"), root.id, SessionOptions(title = "w2"))).node.sessionId)
+        val slowHandle = slowChild.startTurn(
+            TurnInput.text("hang"),
             binding = TurnExecutionBinding(modelClient = simpleModel { slowStarted.complete(Unit); never.await(); listOf(ModelEvent.Completed) }),
         )
         slowStarted.await()
-        assertTrue(runtime.listSubagents(root.id).any { it.childSessionId == slow.childSessionId && it.active })
-        assertTrue(runtime.closeSubagent(root.id, slow.childSessionId, "stopped"))
-        assertEquals(TurnStatus.INTERRUPTED, runtime.awaitSubagent(root.id, slow.childSessionId)?.status)
+        assertEquals(1, runtime.executionSupervisor.resources(root.id).runningChildTurns)
+        assertTrue(runtime.sessionTree.closeSubtree(slowChild.id, "stopped").closedSessionIds.contains(slowChild.id))
+        assertEquals(TurnStatus.INTERRUPTED, slowHandle.await().status)
         runtime.shutdown()
     }
 
@@ -320,14 +324,15 @@ class PhaseARing1PrimitivesTest {
             ),
         )
         val root = runtime.createSession(SessionOptions(sessionId = SessionId("r-cap")))
-        val children = List(8) { i -> runtime.createChildSession(root.id, label = "p-$i") }
-        val grand = runtime.createChildSession(children[0].id, label = "gc")
-        assertFailsWith<IllegalStateException> { runtime.createChildSession(grand.id, label = "ggc") }
+        val children = List(8) { i ->
+            runtime.openSession(runtime.sessionTree.createChild(CreateChildRequest(OperationId("p-$i"), root.id, SessionOptions(title = "p-$i"))).node.sessionId)
+        }
+        val grand = runtime.sessionTree.createChild(CreateChildRequest(OperationId("gc"), children[0].id, SessionOptions(title = "gc"))).node
+        assertFailsWith<IllegalArgumentException> { runtime.sessionTree.createChild(CreateChildRequest(OperationId("ggc"), grand.sessionId)) }
 
         val activeHandles = (0 until 6).map { i -> children[i].startTurn(TurnInput.text("w-$i")) }
         gates.forEach { it.await() }
         assertFailsWith<IllegalStateException> { children[6].startTurn(TurnInput.text("overflow")) }
-        assertFailsWith<IllegalStateException> { runtime.spawnSubagent(root.id, "ov", "overflow") }
 
         release.complete(Unit)
         activeHandles.forEach { assertEquals(TurnStatus.COMPLETED, it.await().status) }

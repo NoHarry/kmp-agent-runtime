@@ -69,6 +69,8 @@ data class SessionChange(
     val work: List<WorkChange> = emptyList(),
     val summaryPatch: SummaryPatch? = null,
     val committedAtEpochMillis: Long = 0L,
+    /** Transient in-process namespace scope enforced atomically inside store work planning (never serialized). */
+    val allowedWorkNamespaces: Set<String>? = null,
 ) {
     init { require(inputDigest.isNotBlank()) { "inputDigest must not be blank." } }
 }
@@ -129,6 +131,11 @@ interface SessionStore {
     ): StageChunkResult
     suspend fun readObject(treeId: TreeId, streamId: StreamId, objectId: ObjectId): ByteArray?
     suspend fun listPendingWork(treeId: TreeId, targetStreamId: StreamId? = null): List<WorkItem>
+    suspend fun listWork(
+        treeId: TreeId,
+        targetStreamId: StreamId? = null,
+        statuses: Set<WorkStatus> = setOf(WorkStatus.PENDING, WorkStatus.CLAIMED),
+    ): List<WorkItem> = listPendingWork(treeId, targetStreamId).filter { it.status in statuses }
     suspend fun deleteTree(
         treeId: TreeId,
         authority: WriteAuthority? = null,

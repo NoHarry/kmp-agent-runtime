@@ -14,9 +14,11 @@ import cc.noharry.agent.runtime.RuntimeConfig
 import cc.noharry.agent.session.CompactionRequest
 import cc.noharry.agent.session.CompactionResult
 import cc.noharry.agent.session.CompactionStrategy
+import cc.noharry.agent.session.CreateChildRequest
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionOptions
 import cc.noharry.agent.session.TurnExecutionBinding
+import cc.noharry.agent.session.TurnLookup
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
 import cc.noharry.agent.spi.ToolCallContext
 import cc.noharry.agent.spi.ToolCallResult
@@ -32,9 +34,11 @@ import cc.noharry.agent.spi.model.ModelRef
 import cc.noharry.agent.spi.model.ModelRequest
 import cc.noharry.agent.spi.reliability.RuntimeErrorCode
 import cc.noharry.agent.store.MemorySessionStore
+import cc.noharry.agent.store.OperationId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.delay
@@ -236,7 +240,7 @@ class Wave6ARuntimeTest {
     }
 
     @Test
-    fun subagentHostSpawnAndAwaitReturnsChildOutput() = runTest {
+    fun sessionTreeChildTurnAndOutcomeReaderReturnChildOutput() = runTest {
         val store = MemorySessionStore()
         val model = object : ModelClient {
             override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
@@ -247,11 +251,13 @@ class Wave6ARuntimeTest {
         }
         val runtime = DefaultAgentRuntime(store, RuntimeConfig(modelClient = model))
         val parent = runtime.createSession()
-        val spawned = runtime.spawnSubagent(parent.id, callId = "call-1", prompt = "analyze", label = "worker")
-        val waited = runtime.awaitSubagent(parent.id, spawned.childSessionId)
-        assertNotNull(waited)
-        assertEquals(TurnStatus.COMPLETED, waited.status)
-        assertEquals("subagent-ok:analyze", waited.output)
+        val childNode = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-1"), parent.id, SessionOptions(title = "worker"))).node
+        val child = runtime.openSession(childNode.sessionId)
+        val result = child.startTurn(TurnInput.text("analyze"), binding = TurnExecutionBinding(requestId = "call-1")).await()
+        assertEquals(TurnStatus.COMPLETED, result.status)
+        assertEquals("subagent-ok:analyze", result.finalResponse)
+        val lookup = assertIs<TurnLookup.Finished>(runtime.turnOutcomes.resolveRequest(child.id, "call-1"))
+        assertEquals("subagent-ok:analyze", lookup.outcome.finalResponse)
         runtime.shutdown()
     }
 
@@ -301,7 +307,7 @@ class Wave6ARuntimeTest {
     }
 
     @Test
-    fun spawnSubagentInvokesBindingFactoryWithChildIdBeforeChildTurnRuns() = runTest {
+    fun childSessionCreationAndTurnExecutionBindingRunChildModelBeforeResponse() = runTest {
         val timeline = mutableListOf<String>()
         val childModel = object : ModelClient {
             override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
@@ -314,28 +320,16 @@ class Wave6ARuntimeTest {
         val rootModel = recordingModel(mutableListOf()) { listOf(ModelEvent.TextDelta("root"), ModelEvent.Completed) }
         val runtime = DefaultAgentRuntime(MemorySessionStore(), RuntimeConfig(modelClient = rootModel))
         val parent = runtime.createSession()
-        var captured: List<String>? = null
-        val spawned = runtime.spawnSubagent(
-            parentSessionId = parent.id,
-            callId = "call-bind",
-            prompt = "work",
-            parentTurnId = cc.noharry.agent.session.TurnId("t-parent-1"),
-            bindingFactory = { p, pTurn, c, cTurn ->
-                captured = listOf(p.value, pTurn?.value.orEmpty(), c.value, cTurn.value)
-                timeline += "binding:${c.value}:${cTurn.value}"
-                TurnExecutionBinding(modelClient = childModel)
-            },
-        )
-        val waited = runtime.awaitSubagent(parent.id, spawned.childSessionId)
-        assertNotNull(waited)
-        assertEquals(TurnStatus.COMPLETED, waited.status)
-        assertEquals("child-ok", waited.output)
-        val cap = assertNotNull(captured)
-        assertEquals(parent.id.value, cap[0])
-        assertEquals("t-parent-1", cap[1])
-        assertEquals(spawned.childSessionId.value, cap[2])
-        assertTrue(cap[3].startsWith("t-1-"))
-        assertEquals(listOf("binding:${spawned.childSessionId.value}:${cap[3]}", "child-model"), timeline)
+        val created = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-bind"), parent.id))
+        timeline += "created:${created.node.sessionId.value}"
+        val res = created.session.startTurn(
+            TurnInput.text("work"),
+            binding = TurnExecutionBinding(modelClient = childModel, requestId = "req-bind-1"),
+        ).await()
+        assertEquals(TurnStatus.COMPLETED, res.status)
+        assertEquals("child-ok", res.finalResponse)
+        assertEquals(res.turnId, assertIs<TurnLookup.Finished>(runtime.turnOutcomes.resolveRequest(created.node.sessionId, "req-bind-1")).outcome.turnId)
+        assertEquals(listOf("created:${created.node.sessionId.value}", "child-model"), timeline)
         runtime.shutdown()
     }
 

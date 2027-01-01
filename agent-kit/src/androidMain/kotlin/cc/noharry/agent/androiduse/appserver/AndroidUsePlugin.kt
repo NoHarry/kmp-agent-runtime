@@ -43,6 +43,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 @ExperimentalAppServerApi
 object AndroidUsePlugin : AppServerPlugin {
     override val pluginId: String = "android-use"
+    override val trustedPublisher: String = AppServerPlugin.FIRST_PARTY_PUBLISHER
+    override val isSigned: Boolean = true
     const val TOOL_SERVER_ID: String = "android_use"
 
     @Volatile

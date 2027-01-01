@@ -2,6 +2,8 @@ package cc.noharry.agent.appserver.core
 
 import cc.noharry.agent.appserver.plugin.AppServerPlugin
 import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
+import cc.noharry.agent.appserver.plugin.PluginGrant
+import cc.noharry.agent.appserver.plugin.PluginTrustVerifier
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.ConfigSnapshotDto
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
@@ -65,6 +67,7 @@ class AppServerConfig(
     val trustedAutoApproveProviderIds: Set<String> = emptySet(),
     val maxSubagentDepth: Int = 1,
     val maxConcurrentSubagents: Int = 6,
-    val swarmConfig: SwarmHostConfig = SwarmHostConfig(),
     val initialPlanMode: Boolean = false,
+    val pluginTrustVerifier: PluginTrustVerifier? = null,
+    val pluginGrants: Map<String, PluginGrant> = emptyMap(),
 )

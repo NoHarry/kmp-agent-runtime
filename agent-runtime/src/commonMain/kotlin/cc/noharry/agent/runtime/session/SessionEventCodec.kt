@@ -8,6 +8,7 @@ import cc.noharry.agent.MessagePhase
 import cc.noharry.agent.NoticeKind
 import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.Usage
+import cc.noharry.agent.session.CompletionOrigin
 import cc.noharry.agent.session.SessionApprovalScope
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
@@ -36,6 +37,7 @@ import kotlinx.serialization.json.put
 internal object EventTypes {
     const val SESSION_CREATED = "v2.session.created"
     const val SESSION_FORKED = "v2.session.forked"
+    const val SESSION_CLOSED = "v2.session.closed"
     const val TURN_STARTED = "v2.turn.started"
     const val STEER_RECEIVED = "v2.steer.received"
     const val MODEL_REQUEST = "v2.model.request"
@@ -70,8 +72,19 @@ internal sealed interface KernelEvent {
         val instructions: String? = null,
         val model: ModelRef? = null,
     ) : KernelEvent
-    data class SessionForked(val sourceSessionId: SessionId, val atTurnId: TurnId? = null) : KernelEvent
-    data class TurnStarted(val turnId: TurnId, val spanId: String, val inputText: String, val shown: String? = null) : KernelEvent
+    data class SessionForked(
+        val sourceSessionId: SessionId,
+        val atTurnId: TurnId? = null,
+        val inheritedThroughSeq: Long? = null,
+    ) : KernelEvent
+    data class SessionClosed(val reason: String) : KernelEvent
+    data class TurnStarted(
+        val turnId: TurnId,
+        val spanId: String,
+        val inputText: String,
+        val shown: String? = null,
+        val requestId: String? = null,
+    ) : KernelEvent
     data class SteerReceived(val turnId: TurnId, val requestId: String, val text: String, val answering: String? = null, val shown: String? = null) : KernelEvent
     data class ModelRequestRecorded(
         val turnId: TurnId,
@@ -136,6 +149,7 @@ internal sealed interface KernelEvent {
         val turnId: TurnId, val spanId: String, val status: TurnStatus, val finalResponse: String, val errorCode: String? = null,
         val errorMessage: String? = null, val recoverable: Boolean = false, val usage: Usage? = null,
         val outcome: RuntimeCompletionOutcome? = null, val unresolvedCodes: List<String> = emptyList(),
+        val origin: CompletionOrigin? = null, val requiredTotal: Int? = null, val requiredSucceeded: Int? = null,
     ) : KernelEvent
     data class TurnRepaired(val turnId: TurnId, val spanId: String, val reason: String, val repairedCallIds: List<String> = emptyList(), val repairedApprovalIds: List<String> = emptyList()) : KernelEvent
     data class SubagentSpawned(val childSessionId: SessionId, val callId: String, val deliveryId: DeliveryId, val label: String? = null) : KernelEvent
@@ -188,9 +202,14 @@ internal object SessionEventCodec {
         }.toString()
         is KernelEvent.SessionForked -> EventTypes.SESSION_FORKED to buildJsonObject {
             put("sourceSessionId", e.sourceSessionId.value); e.atTurnId?.let { put("atTurnId", it.value) }
+            e.inheritedThroughSeq?.let { put("inheritedThroughSeq", it) }
+        }.toString()
+        is KernelEvent.SessionClosed -> EventTypes.SESSION_CLOSED to buildJsonObject {
+            put("reason", e.reason)
         }.toString()
         is KernelEvent.TurnStarted -> EventTypes.TURN_STARTED to buildJsonObject {
-            put("turnId", e.turnId.value); put("spanId", e.spanId); put("inputText", e.inputText); e.shown?.let { put("shown", it) }
+            put("turnId", e.turnId.value); put("spanId", e.spanId); put("inputText", e.inputText)
+            e.shown?.let { put("shown", it) }; e.requestId?.let { put("requestId", it) }
         }.toString()
         is KernelEvent.SteerReceived -> EventTypes.STEER_RECEIVED to buildJsonObject {
             put("turnId", e.turnId.value); put("requestId", e.requestId); put("text", e.text)
@@ -301,6 +320,9 @@ internal object SessionEventCodec {
         e.errorCode?.let { put("errorCode", it) }; e.errorMessage?.let { put("errorMessage", it) }; put("recoverable", e.recoverable)
         e.usage?.let { put("usage", encodeUsage(it)) }; e.outcome?.let { put("outcome", it.name) }
         if (e.unresolvedCodes.isNotEmpty()) put("unresolvedCodes", JsonArray(e.unresolvedCodes.map(::JsonPrimitive)))
+        e.origin?.let { put("origin", it.name) }
+        e.requiredTotal?.let { put("requiredTotal", it) }
+        e.requiredSucceeded?.let { put("requiredSucceeded", it) }
     }
 
     private fun decodeTurn(type: String, o: JsonObject): KernelEvent? = when (type) {
@@ -313,8 +335,13 @@ internal object SessionEventCodec {
             instructions = o.str("instructions"),
             model = o["model"]?.let { runCatching { decodeModelRef(it.jsonObject) }.getOrNull() },
         )
-        EventTypes.SESSION_FORKED -> KernelEvent.SessionForked(SessionId(o.reqStr("sourceSessionId")), o.str("atTurnId")?.let(::TurnId))
-        EventTypes.TURN_STARTED -> KernelEvent.TurnStarted(TurnId(o.reqStr("turnId")), o.reqStr("spanId"), o.reqStr("inputText"), o.str("shown"))
+        EventTypes.SESSION_FORKED -> KernelEvent.SessionForked(
+            SessionId(o.reqStr("sourceSessionId")),
+            o.str("atTurnId")?.let(::TurnId),
+            o.long("inheritedThroughSeq"),
+        )
+        EventTypes.SESSION_CLOSED -> KernelEvent.SessionClosed(o.str("reason") ?: "Closed")
+        EventTypes.TURN_STARTED -> KernelEvent.TurnStarted(TurnId(o.reqStr("turnId")), o.reqStr("spanId"), o.reqStr("inputText"), o.str("shown"), o.str("requestId"))
         EventTypes.STEER_RECEIVED -> KernelEvent.SteerReceived(TurnId(o.reqStr("turnId")), o.reqStr("requestId"), o.reqStr("text"), o.str("answering"), o.str("shown"))
         EventTypes.MODEL_REQUEST -> KernelEvent.ModelRequestRecorded(
             TurnId(o.reqStr("turnId")), o.int("round") ?: 0, o.str("modelId"), o.str("providerId"),
@@ -355,6 +382,8 @@ internal object SessionEventCodec {
             TurnId(o.reqStr("turnId")), o.reqStr("spanId"), TurnStatus.valueOf(o.reqStr("status")), o.reqStr("finalResponse"),
             o.str("errorCode"), o.str("errorMessage"), o.bool("recoverable") ?: false, o["usage"]?.jsonObject?.let(::decodeUsage),
             o.str("outcome")?.let(RuntimeCompletionOutcome::valueOf), o.strList("unresolvedCodes"),
+            o.str("origin")?.let { runCatching { CompletionOrigin.valueOf(it) }.getOrNull() },
+            o.int("requiredTotal"), o.int("requiredSucceeded"),
         )
         EventTypes.TURN_REPAIRED -> KernelEvent.TurnRepaired(TurnId(o.reqStr("turnId")), o.reqStr("spanId"), o.reqStr("reason"), o.strList("repairedCallIds"), o.strList("repairedApprovalIds"))
         EventTypes.SUBAGENT_SPAWNED -> KernelEvent.SubagentSpawned(SessionId(o.reqStr("childSessionId")), o.reqStr("callId"), DeliveryId(o.reqStr("deliveryId")), o.str("label"))

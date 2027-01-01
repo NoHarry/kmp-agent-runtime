@@ -23,8 +23,14 @@ class SwarmProtocolTest {
         assertTrue("swarm/board" in allNames)
         assertTrue("swarm/post" in allNames)
         assertTrue("swarm/close" in allNames)
+        assertTrue("swarm/launch" in allNames)
+        assertTrue("assignment/list" in allNames)
+        assertTrue("assignment/read" in allNames)
+        assertTrue("assignment/await" in allNames)
+        assertTrue("assignment/cancel" in allNames)
         assertTrue("board/updated" in allNames)
         assertTrue("swarm/rosterChanged" in allNames)
+        assertTrue("assignment/updated" in allNames)
     }
 
     @Test
@@ -54,6 +60,12 @@ class SwarmProtocolTest {
         val boardRes = SwarmBoardResult("s-root", "tree-1", 12L, listOf(message), listOf(task), hasMore = false)
         val encodedBoard = ProtocolJson.encodeToString(SwarmBoardResult.serializer(), boardRes)
         assertEquals(boardRes, ProtocolJson.decodeFromString(SwarmBoardResult.serializer(), encodedBoard))
+
+        val launch = SwarmLaunchParams("s-root", "Audit codebase", listOf(SwarmLaunchMemberSpecDto("arch", "EXPLORER", "Inspect architecture")))
+        assertEquals(launch, ProtocolJson.decodeFromString(SwarmLaunchParams.serializer(), ProtocolJson.encodeToString(SwarmLaunchParams.serializer(), launch)))
+        val aRes = AssignmentResultDto("a-1", "a1", "s-child", "t-1", AssignmentResultStatusDto.SUCCEEDED, summary = "all clear", settledAtEpochMillis = 42L)
+        val aDto = AssignmentDto("a-1", "tree-1", "s-root", "s-child", AssignmentModeDto.ONE_SHOT, "arch", "arch", "EXPLORER", state = AssignmentStateDto.SETTLED, latestResult = aRes, unconsumedCount = 1)
+        assertEquals(aDto, ProtocolJson.decodeFromString(AssignmentDto.serializer(), ProtocolJson.encodeToString(AssignmentDto.serializer(), aDto)))
     }
 
     @Test

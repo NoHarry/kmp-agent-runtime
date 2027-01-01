@@ -5,6 +5,8 @@ package cc.noharry.agent.runtime.tools
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.ApprovalSource
 import cc.noharry.agent.ItemStatus
+import cc.noharry.agent.session.ConsumptionReceipt
+import cc.noharry.agent.session.InvocationRef
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.ToolPolicyDecision
 import cc.noharry.agent.session.ToolPolicyEvaluator
@@ -14,12 +16,15 @@ import cc.noharry.agent.spi.EffectiveToolExecutionPolicy
 import cc.noharry.agent.spi.OperationResolution
 import cc.noharry.agent.spi.RuntimeCommitStatus
 import cc.noharry.agent.spi.RuntimeEffectKind
+import cc.noharry.agent.spi.ToolAccess
 import cc.noharry.agent.spi.ToolCallContext
 import cc.noharry.agent.spi.ToolCallResult
 import cc.noharry.agent.spi.ToolDescriptor
 import cc.noharry.agent.spi.ToolExecutionPolicyResolver
 import cc.noharry.agent.spi.ToolExecutionTrustLevel
+import cc.noharry.agent.spi.ToolId
 import cc.noharry.agent.spi.ToolInitializeContext
+import cc.noharry.agent.spi.ToolOutcomeKind
 import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.ToolProviderStatus
 import cc.noharry.agent.spi.ToolSource
@@ -62,6 +67,8 @@ internal data class ToolDispatchRequest(
     val approvedSnapshot: FrozenApprovedInvocation? = null,
     val approvedBy: ApprovalSource? = null,
     val policyEvaluator: ToolPolicyEvaluator? = null,
+    val round: Int = 1,
+    val toolAccess: ToolAccess? = null,
 )
 
 internal sealed interface ToolPreflight {
@@ -93,6 +100,7 @@ internal sealed interface ToolExecutionOutcome {
         val proposedCompletionText: String? = null,
         val reconciledOperations: List<OperationResolution> = emptyList(),
         val modelOutput: String? = null,
+        val consumptionReceipts: List<ConsumptionReceipt> = emptyList(),
     ) : ToolExecutionOutcome
 }
 
@@ -194,6 +202,10 @@ internal class ToolDispatcher(
     suspend fun preflight(request: ToolDispatchRequest): ToolPreflight {
         val tool = toolsByName[request.toolName]
             ?: return ToolPreflight.Rejected("TOOL_NOT_FOUND", errorJson("TOOL_NOT_FOUND", "Unknown tool '${request.toolName}'."))
+        val access = request.toolAccess
+        if (access != null && !access.allows(ToolId(tool.provider.providerId, tool.descriptor.name))) {
+            return ToolPreflight.Rejected("TOOL_NOT_ALLOWED", errorJson("TOOL_NOT_ALLOWED", "Tool '${tool.exposedName}' is not permitted by effective tool access policy."))
+        }
         if (hasDuplicateJsonKeys(request.argumentsJson)) {
             return ToolPreflight.Rejected(RuntimeErrorCode.SCHEMA_VALIDATION_FAILED.wireCode, duplicateJsonKeysResult(tool.exposedName))
         }
@@ -247,8 +259,12 @@ internal class ToolDispatcher(
         if (tool.isRequiredOnCall && reconciler != null) {
             reconciler.declareRequired(ready.operationId, tool.provider.providerId, tool.exposedName)
         }
-        val callCtx = ToolCallContext(request.sessionId.value, request.spanId, request.turnId.value, ready.operationId, null, request.turnId)
-        return invokeProvider(tool, ready, callCtx, remaining, reconciler, onDispatched)
+        val invocationRef = InvocationRef(
+            request.sessionId, request.turnId, request.spanId, request.callId,
+            tool.provider.providerId, request.round, ready.operationId,
+        )
+        val callCtx = ToolCallContext(request.sessionId.value, request.spanId, request.turnId.value, ready.operationId, null, request.turnId, invocationRef)
+        return invokeProvider(tool, ready, callCtx, invocationRef, remaining, reconciler, onDispatched)
     }
 
     suspend fun close() { limiter.close() }
@@ -316,6 +332,7 @@ internal class ToolDispatcher(
         tool: RegisteredTool,
         ready: ToolPreflight.Ready,
         callCtx: ToolCallContext,
+        invocationRef: InvocationRef,
         remainingMillis: Long?,
         reconciler: OperationReconciler?,
         onDispatched: (() -> Unit)?,
@@ -331,7 +348,7 @@ internal class ToolDispatcher(
                 }
             }
             val callResult = if (remainingMillis != null) withTimeout(remainingMillis) { runCall() } else runCall()
-            settleCallResult(tool, ready.operationId, callResult, reconciler)
+            settleCallResult(tool, ready.operationId, invocationRef, callResult, reconciler)
         } catch (_: TimeoutCancellationException) {
             if (!dispatched) {
                 return ToolExecutionOutcome.BudgetExpiredBeforeDispatch(
@@ -358,18 +375,34 @@ internal class ToolDispatcher(
     private fun settleCallResult(
         tool: RegisteredTool,
         operationId: String,
+        invocationRef: InvocationRef,
         result: ToolCallResult,
         reconciler: OperationReconciler?,
     ): ToolExecutionOutcome.Completed {
-        if (result.reconciledOperations.isNotEmpty() && reconciler != null) {
-            reconciler.applyResolutions(tool.provider.providerId, result.reconciledOperations)
-        }
         val commit = result.commitStatus ?: if (result.success) RuntimeCommitStatus.COMMITTED else RuntimeCommitStatus.NOT_COMMITTED
-        if (tool.isRequiredOnCall && reconciler != null) {
+        val trusted = tool.executionPolicy.trustLevel == ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY
+        val receiptRejection = validateConsumptionReceipts(tool, invocationRef, result, commit, trusted)
+        if (receiptRejection != null) {
+            if (tool.isRequiredOnCall && reconciler != null) {
+                reconciler.recordOutcome(operationId, tool.provider.providerId, false, RuntimeCommitStatus.NOT_COMMITTED, "INVALID_CONSUMPTION_RECEIPT")
+            }
+            return ToolExecutionOutcome.Completed(
+                output = errorJson("INVALID_CONSUMPTION_RECEIPT", receiptRejection),
+                status = ItemStatus.FAILED,
+                errorCode = "INVALID_CONSUMPTION_RECEIPT",
+                commitStatus = RuntimeCommitStatus.NOT_COMMITTED,
+            )
+        }
+        val externalResolutions = result.reconciledOperations.filter { it.operationId != operationId }
+        val deferReconciliation = result.consumptionReceipts.isNotEmpty()
+        if (externalResolutions.isNotEmpty() && reconciler != null && !deferReconciliation) {
+            reconciler.applyResolutions(tool.provider.providerId, externalResolutions)
+        }
+        // Defer required-op satisfaction when consumption receipts must commit atomically with the tool result.
+        if (tool.isRequiredOnCall && reconciler != null && !deferReconciliation) {
             reconciler.recordOutcome(operationId, tool.provider.providerId, result.success, commit, if (result.success) null else "TOOL_CALL_FAILED")
         }
-        val proposeCompletion = result.success && result.proposeTurnCompletion &&
-            tool.executionPolicy.trustLevel == ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY
+        val proposeCompletion = result.success && result.proposeTurnCompletion && trusted
         return ToolExecutionOutcome.Completed(
             output = result.resultJson,
             status = if (result.success) ItemStatus.COMPLETED else ItemStatus.FAILED,
@@ -377,9 +410,39 @@ internal class ToolDispatcher(
             commitStatus = commit,
             proposeTurnCompletion = proposeCompletion,
             proposedCompletionText = if (proposeCompletion) result.proposedCompletionText else null,
-            reconciledOperations = if (reconciler == null) result.reconciledOperations else emptyList(),
+            reconciledOperations = if (reconciler == null || deferReconciliation) externalResolutions else emptyList(),
             modelOutput = result.modelContent?.takeIf(String::isNotBlank),
+            consumptionReceipts = result.consumptionReceipts,
         )
+    }
+
+    private fun validateConsumptionReceipts(
+        tool: RegisteredTool,
+        invocationRef: InvocationRef,
+        result: ToolCallResult,
+        commit: RuntimeCommitStatus,
+        trusted: Boolean,
+    ): String? {
+        if (result.consumptionReceipts.isEmpty()) return null
+        if (!trusted) return "Provider '${tool.provider.providerId}' is not authorized to submit consumption receipts."
+        if (tool.effectKind == RuntimeEffectKind.READ_ONLY) return "READ_ONLY tool '${tool.exposedName}' cannot submit consumption receipts."
+        if (!result.success) return "Failed tool call '${tool.exposedName}' cannot submit consumption receipts."
+        if (commit == RuntimeCommitStatus.UNKNOWN || commit == RuntimeCommitStatus.NOT_COMMITTED) {
+            return "Tool call with commitStatus=$commit cannot submit consumption receipts."
+        }
+        if (result.outcomeKind != null && result.outcomeKind != ToolOutcomeKind.COMPLETED) {
+            return "Tool call with outcomeKind=${result.outcomeKind} cannot submit consumption receipts."
+        }
+        val pid = tool.provider.providerId
+        for (receipt in result.consumptionReceipts) {
+            if (receipt.invocation != invocationRef) return "ConsumptionReceipt invocation does not match executing tool call."
+            for (ack in receipt.ackEvents) {
+                if (ack.namespace != pid || (ack.stream.name != pid && ack.stream.namespacePrefix != pid)) {
+                    return "ConsumptionReceipt ACK namespace '${ack.namespace}' / stream '${ack.stream.name}' exceeds provider '$pid' scope."
+                }
+            }
+        }
+        return null
     }
 
     private fun buildRegisteredTool(exposed: String, provider: ToolProvider, desc: ToolDescriptor): RegisteredTool {
@@ -390,7 +453,7 @@ internal class ToolDispatcher(
         return RegisteredTool(exposed, provider, desc, resolved.effectKind, impact, resolved.copy(requiresApproval = resolved.requiresApproval || acting))
     }
 
-    private fun operationId(request: ToolDispatchRequest): String = "${request.spanId}:${request.callId}"
+    private fun operationId(request: ToolDispatchRequest): String = "${request.spanId}:r${request.round}:${request.callId}"
 
     private fun errorJson(code: String, message: String): String =
         buildJsonObject { put("ok", false); put("code", code); put("message", message) }.toString()

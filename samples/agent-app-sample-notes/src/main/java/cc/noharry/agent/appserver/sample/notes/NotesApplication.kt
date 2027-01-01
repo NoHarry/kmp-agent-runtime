@@ -6,6 +6,7 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.AndroidAppServerHost
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
+import cc.noharry.agent.appserver.plugin.PluginGrant
 
 /** Starts the canonical app server as a notes assistant when the process starts, before any screen or service. */
 class NotesApplication : Application() {
@@ -36,6 +37,7 @@ private fun applyBuiltModel(base: AppServerConfig): AppServerConfig = AppServerC
     toolProviders = base.toolProviders,
     completionHooks = listOf(AskBeforeSavingSecrets),
     plugins = base.plugins,
+    pluginGrants = mapOf("note-stats" to PluginGrant.hostToolPlugin()),
 )
 
 private const val NOTES_INSTRUCTIONS =

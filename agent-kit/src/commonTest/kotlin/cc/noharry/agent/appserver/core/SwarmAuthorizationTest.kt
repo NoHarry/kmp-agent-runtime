@@ -1,6 +1,9 @@
 package cc.noharry.agent.appserver.core
 
 import cc.noharry.agent.ApprovalPolicy
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
+import cc.noharry.agent.appserver.multiagent.SwarmAuthorization
+import cc.noharry.agent.appserver.multiagent.SwarmProfileConstraint
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.rpc.ExtensionRoute
 import cc.noharry.agent.appserver.rpc.ExtensionRpcHandler
@@ -145,16 +148,18 @@ class SwarmAuthorizationTest {
         assertFalse(PermissionIntersector.isToolPermitted(eff, "swarm_add", "swarm"))
 
         val router = ExtensionRpcRouter()
-        for (reserved in listOf("swarm/status", "swarm/board", "swarm/post", "swarm/close")) {
-            assertFailsWith<IllegalArgumentException> {
-                router.register(ExtensionRoute(reserved, "plugin-x", handler = ExtensionRpcHandler { _, _ -> null }))
-            }
+        // Core session/turn routes remain reserved, while swarm/* and assignment/* are plugin-owned dynamic routes.
+        assertFailsWith<IllegalArgumentException> {
+            router.register(ExtensionRoute("turn/start", "plugin-x", handler = ExtensionRpcHandler { _, _ -> null }))
+        }
+        for (pluginRoute in listOf("swarm/status", "swarm/board", "swarm/post", "swarm/close", "swarm/launch", "assignment/list")) {
+            router.register(ExtensionRoute(pluginRoute, "multi-agent", handler = ExtensionRpcHandler { _, _ -> null }))
         }
     }
 
     @Test
     fun defaultSwarmAuthorizationAndHostConfigImposeNoArbitraryTimeOrWakeCaps() {
-        val hostCfg = SwarmHostConfig(enableTools = true)
+        val hostCfg = MultiAgentPluginConfig(enableSwarmTools = true)
         assertNull(hostCfg.defaultPerWakeDeadlineMillis)
         assertNull(hostCfg.defaultLifetimeMillis)
         assertEquals(Int.MAX_VALUE, hostCfg.defaultMaxWakes)

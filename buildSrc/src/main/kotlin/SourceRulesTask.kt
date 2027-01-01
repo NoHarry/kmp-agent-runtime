@@ -116,6 +116,7 @@ abstract class SourceRulesTask : DefaultTask() {
             problems += internalAppServerApiProblems(path, cleanText, testSymbols)
             problems += regexBraceProblems(path, text, cleanText)
             problems += checkProviderDeclarations(path, declarations)
+            problems += ArchitectureBoundaryRules.problems(path, text, cleanText)
             return problems
         }
 

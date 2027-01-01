@@ -1,4 +1,7 @@
-@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
+@file:OptIn(
+    cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
+)
 
 package cc.noharry.agent.runtime.turn
 
@@ -10,6 +13,7 @@ import cc.noharry.agent.TurnOptions
 import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.CompletionHook
+import cc.noharry.agent.session.CompletionOrigin
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionSteerOptions
 import cc.noharry.agent.session.ToolOutcomeListener
@@ -32,6 +36,8 @@ import cc.noharry.agent.runtime.tools.OperationReconciler
 import cc.noharry.agent.runtime.tools.ToolDispatcher
 import cc.noharry.agent.store.DurabilityMode
 import cc.noharry.agent.store.OperationId
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -44,8 +50,10 @@ import kotlinx.coroutines.withContext
 
 internal class PendingSteerAck(val steer: QueuedSteer, val ack: CompletableDeferred<SteerResult>)
 
+@OptIn(ExperimentalAtomicApi::class)
 internal class ActiveTurn(
     val turnId: TurnId,
+    val requestId: String?,
     val idempotencyKey: String?,
     val inputDigest: String,
     val handle: DefaultTurnHandle,
@@ -54,6 +62,7 @@ internal class ActiveTurn(
     val interruptSignal: CompletableDeferred<String>,
     val doneSignal: CompletableDeferred<Unit>,
     val admissionReady: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val cancelClaimed: AtomicBoolean = AtomicBoolean(false),
 )
 
 internal class QueuedTurn(
@@ -81,6 +90,11 @@ internal class SessionTurnQueue(
     fun activeTurnIds(): Set<TurnId> = buildSet {
         running?.let { add(it.turnId) }
         waiting.forEach { add(it.active.turnId) }
+    }
+
+    fun activeTurns(): List<ActiveTurn> = buildList {
+        running?.let(::add)
+        waiting.forEach { add(it.active) }
     }
 }
 
@@ -110,6 +124,7 @@ internal class TurnExecCtx(
     val toolOutcomeListeners: List<ToolOutcomeListener>,
     val reconciler: OperationReconciler,
     baseOpSeq: Long,
+    val toolAccess: cc.noharry.agent.spi.ToolAccess? = null,
 ) {
     private var opSeq: Long = baseOpSeq
     var budgetReserveNoticeSent: Boolean = false
@@ -129,7 +144,7 @@ internal object TurnQueueHelpers {
         admit: PersistedAdmissionPlan.Admit,
         scope: CoroutineScope,
     ): QueueAdmissionOutcome {
-        findInMemoryDuplicate(q, admit.idempotencyKey, admit.inputDigest)?.let { return QueueAdmissionOutcome.Reused(it) }
+        findInMemoryDuplicate(q, admit)?.let { return QueueAdmissionOutcome.Reused(it) }
         val superseded = applyConflictPolicy(q, sessionId, options.onConflict)
         val queued = buildQueuedTurn(sessionId, treeId, pin, input, options, binding, admit, scope)
         val startNow = q.running == null
@@ -157,7 +172,9 @@ internal object TurnQueueHelpers {
         }
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
     suspend fun cancelQueuedTurn(queued: QueuedTurn, reason: String, code: String = "INTERRUPTED") = withContext(NonCancellable) {
+        if (!queued.active.cancelClaimed.compareAndSet(false, true)) return@withContext
         rejectRemainingSteers(queued.active)
         queued.active.committedSteers.close()
         queued.pin.release()
@@ -178,7 +195,7 @@ internal object TurnQueueHelpers {
         for (pending in exec.active.steerChannel) {
             val steer = pending.steer
             val ev = KernelEvent.SteerReceived(initial.turnId, steer.requestId, steer.text, steer.answering, steer.shown)
-            val opId = OperationId("steer:${initial.turnId.value}:${steer.requestId}")
+            val opId = OperationId("k:steer:${initial.sessionId.value}:${initial.turnId.value}:${steer.requestId}")
             val committed = try {
                 commitOp(initial, listOf(ev), DurabilityMode.BARRIER_SYNC, exec, opId, null)
                 true
@@ -236,16 +253,17 @@ internal object TurnQueueHelpers {
         val redactedMsg = coordinator.redactor.redactHostView(message)
         val err = TurnError(code, redactedMsg, recoverable = false)
         val inputText = TurnAdmission.extractInputText(queued.input)
-        val started = KernelEvent.TurnStarted(state.turnId, state.spanId, inputText, queued.input.shown)
+        val started = KernelEvent.TurnStarted(state.turnId, state.spanId, inputText, queued.input.shown, queued.binding?.requestId)
         val finished = KernelEvent.TurnFinished(
             turnId = state.turnId, spanId = state.spanId, status = TurnStatus.FAILED, finalResponse = "",
             errorCode = code, errorMessage = redactedMsg, recoverable = false,
             outcome = cc.noharry.agent.spi.reliability.RuntimeCompletionOutcome.FAILED,
+            origin = CompletionOrigin.FAILED,
         )
         val opId = if (queued.plan.idempotencyKey != null) {
-            OperationId("turn-start:${state.sessionId.value}:${queued.plan.idempotencyKey}")
+            OperationId("k:turn-start:${state.sessionId.value}:${queued.plan.idempotencyKey}")
         } else {
-            OperationId("turn:${state.turnId.value}:${state.spanId}:1")
+            OperationId("k:turn:${state.sessionId.value}:${state.turnId.value}:${state.spanId}:1")
         }
         val stubCtx = TurnExecCtx(
             pin = queued.pin, active = queued.active, handle = queued.active.handle,
@@ -281,27 +299,34 @@ internal object TurnQueueHelpers {
         val isCancelled = error is CancellationException
         val code = if (isCancelled) "CANCELLED" else "TURN_INTERNAL_ERROR"
         val defaultMsg = if (isCancelled) "Turn cancelled" else "Error"
-        val err = TurnError(code, coordinator.redactor.redactHostView(error.message ?: error::class.simpleName ?: defaultMsg), isCancelled)
+        val msg = runCatching { coordinator.redactor.redactHostView(error.message ?: error::class.simpleName ?: defaultMsg) }
+            .getOrDefault(defaultMsg)
+        val err = TurnError(code, msg, isCancelled)
         val status = if (isCancelled) TurnStatus.INTERRUPTED else TurnStatus.FAILED
         val result = TurnResult(turnId, status, "", emptyList(), error = err)
         val ev = if (isCancelled) TurnEvent.TurnCompleted(result) else TurnEvent.TurnFailed(turnId, err)
-        emitBoth(sessionId, handle, ev)
-        handle.complete(result)
+        try {
+            runCatching { emitBoth(sessionId, handle, ev) }
+        } finally {
+            handle.complete(result)
+        }
     }
 
     private fun findInMemoryDuplicate(
         q: SessionTurnQueue,
-        idempotencyKey: String?,
-        inputDigest: String,
+        admit: PersistedAdmissionPlan.Admit,
     ): DefaultTurnHandle? {
-        if (idempotencyKey == null) return null
-        val candidates = buildList {
-            q.running?.let(::add)
-            q.waiting.forEach { add(it.active) }
-        }
-        val hit = candidates.firstOrNull { it.idempotencyKey == idempotencyKey } ?: return null
-        if (hit.inputDigest != inputDigest) {
-            throw IllegalStateException("Idempotency conflict: request '$idempotencyKey' already admitted with different input.")
+        val candidates = q.activeTurns()
+        val key = admit.idempotencyKey
+        val req = admit.requestId
+        val hit = candidates.firstOrNull {
+            it.turnId == admit.turnId ||
+                (req != null && it.requestId == req) ||
+                (key != null && (it.idempotencyKey == key || it.turnId.value == key))
+        } ?: return null
+        val sameIdentity = hit.turnId == admit.turnId && hit.requestId == req && hit.idempotencyKey == key
+        if (!sameIdentity || key == null || hit.inputDigest != admit.inputDigest) {
+            throw IllegalStateException("Idempotency conflict: turn '${admit.turnId.value}' / request '${req ?: key}' conflicts with an active or queued turn.")
         }
         return hit.handle
     }
@@ -349,7 +374,7 @@ internal object TurnQueueHelpers {
             onSteer = { steerInput, steerOpts -> enqueueSteer(active, steerInput, steerOpts) },
             onInterrupt = { interrupt.complete("Interrupted by caller") },
         )
-        active = ActiveTurn(admit.turnId, admit.idempotencyKey, admit.inputDigest, handle, steerCh, committedCh, interrupt, done)
+        active = ActiveTurn(admit.turnId, admit.requestId, admit.idempotencyKey, admit.inputDigest, handle, steerCh, committedCh, interrupt, done)
         return QueuedTurn(sessionId, treeId, pin, input, options, binding, active, admit)
     }
 }

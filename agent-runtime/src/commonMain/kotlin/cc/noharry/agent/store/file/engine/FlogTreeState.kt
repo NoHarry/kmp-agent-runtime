@@ -14,6 +14,8 @@ import cc.noharry.agent.store.TreeId
 import cc.noharry.agent.store.WorkChange
 import cc.noharry.agent.store.WorkItem
 import cc.noharry.agent.store.WorkStatus
+import cc.noharry.agent.store.WorkTransitionMode
+import cc.noharry.agent.store.WorkTransitionReducer
 import cc.noharry.agent.store.file.codec.CommitPayload
 import cc.noharry.agent.store.file.codec.FlogFrameHeader
 import cc.noharry.agent.store.file.codec.ObjectManifestEntry
@@ -77,7 +79,11 @@ internal fun applyCommitToTreeState(
         state.publishedObjects[FlogObjectKey(m.streamId, m.objectId)] = m
         ObjectRef(m.objectId, m.totalLength, m.sha256Hex, m.mediaType)
     }
-    commit.workChanges.forEach { ch -> applyFlogWorkChange(state.treeId, state.workItems[ch.deliveryId], ch)?.let { state.workItems[ch.deliveryId] = it } }
+    commit.workChanges.forEach { ch ->
+        val next = WorkTransitionReducer.reduce(state.treeId, state.workItems[ch.deliveryId], ch, WorkTransitionMode.HISTORICAL_REPLAY)
+            ?: error("Impossible work transition replaying committed frame rev=${header.treeRevision} for delivery '${ch.deliveryId.value}': $ch")
+        state.workItems[ch.deliveryId] = next
+    }
     applyCommitSummariesToState(state, header, commit, assigned)
     if (header.isTombstone || commit.markDeleted) applyTombstoneToState(state, commit.committedAtEpochMillis)
     if (header.treeRevision > 0L) {
@@ -145,35 +151,19 @@ private fun applyTombstoneToState(state: FlogTreeState, deletedAtEpochMillis: Lo
     }
 }
 
-internal fun planFlogWork(state: FlogTreeState, changes: List<WorkChange>): EnginePlan<Unit> {
+internal fun planFlogWork(
+    state: FlogTreeState,
+    changes: List<WorkChange>,
+    allowedWorkNamespaces: Set<String>? = null,
+): EnginePlan<Unit> {
     if (changes.isEmpty()) return EnginePlan.Ok(Unit)
     val overlay = LinkedHashMap(state.workItems)
     for (ch in changes) {
-        val next = applyFlogWorkChange(state.treeId, overlay[ch.deliveryId], ch)
+        val next = WorkTransitionReducer.reduce(state.treeId, overlay[ch.deliveryId], ch, WorkTransitionMode.LIVE_COMMIT, allowedWorkNamespaces)
             ?: return EnginePlan.Conflict("Invalid work transition for delivery '${ch.deliveryId.value}'.")
         overlay[ch.deliveryId] = next
     }
     return EnginePlan.Ok(Unit)
-}
-
-internal fun applyFlogWorkChange(treeId: TreeId, current: WorkItem?, change: WorkChange): WorkItem? = when (change) {
-    is WorkChange.Enqueue -> if (current != null) null else WorkItem(
-        change.deliveryId, treeId, change.targetStreamId, change.kind, change.payloadJson,
-        WorkStatus.PENDING, createdAtEpochMillis = change.recordedAtEpochMillis, updatedAtEpochMillis = change.recordedAtEpochMillis,
-    )
-    is WorkChange.Claim -> if (current == null || current.status !in PENDING_WORK_STATUSES) null else current.copy(
-        status = WorkStatus.CLAIMED, claimToken = change.claimToken, claimedBy = change.claimedBy, updatedAtEpochMillis = change.recordedAtEpochMillis,
-    )
-    is WorkChange.Consume -> transitionFlogWork(current, PENDING_WORK_STATUSES, WorkStatus.CONSUMED, change.claimToken, change.recordedAtEpochMillis)
-    is WorkChange.Complete -> transitionFlogWork(current, COMPLETABLE_WORK_STATUSES, WorkStatus.COMPLETED, change.claimToken, change.recordedAtEpochMillis)
-    is WorkChange.Cancel -> if (current == null || current.status in TERMINAL_WORK_STATUSES) null
-    else current.copy(status = WorkStatus.CANCELLED, updatedAtEpochMillis = change.recordedAtEpochMillis)
-}
-
-private fun transitionFlogWork(cur: WorkItem?, allowed: Set<WorkStatus>, target: WorkStatus, token: String?, ts: Long): WorkItem? {
-    if (cur == null || cur.status !in allowed) return null
-    if (cur.status == WorkStatus.CLAIMED && token != null && token != cur.claimToken) return null
-    return cur.copy(status = target, updatedAtEpochMillis = ts)
 }
 
 internal fun planFlogSummaries(
@@ -257,5 +247,3 @@ internal fun flattenPatches(patch: SummaryPatch, out: MutableList<SummaryPatch>)
 }
 
 internal val PENDING_WORK_STATUSES = setOf(WorkStatus.PENDING, WorkStatus.CLAIMED)
-private val COMPLETABLE_WORK_STATUSES = setOf(WorkStatus.PENDING, WorkStatus.CLAIMED, WorkStatus.CONSUMED)
-private val TERMINAL_WORK_STATUSES = setOf(WorkStatus.COMPLETED, WorkStatus.CANCELLED)

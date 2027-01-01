@@ -134,13 +134,18 @@ class PermissionAndRouterTest {
         }
         val kernel = PluginKernel(router, bridge)
 
-        // Unsigned plugin blocked when allowUnsignedPackages = false.
+        // Unsigned plugin defaults to isSigned=false and is blocked when allowUnsignedPackages = false.
         val unsignedPlugin = object : AppServerPlugin {
             override val pluginId = "unsigned-p"
-            override val isSigned = false
+            override val requestedCapabilities = setOf(cc.noharry.agent.appserver.plugin.PluginCapability.AUTO_APPROVE_TOOLS)
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) = Unit
         }
+        assertFalse(unsignedPlugin.isSigned)
         assertFalse(kernel.install(unsignedPlugin, ProfilePermissionPolicy(allowUnsignedPackages = false)))
+        val unsignedGrant = PluginKernel.DEFAULT_TRUST_VERIFIER.verify(unsignedPlugin, ProfilePermissionPolicy(allowUnsignedPackages = true))
+        assertNotNull(unsignedGrant)
+        assertFalse(unsignedGrant.trustedFirstParty)
+        assertFalse(cc.noharry.agent.appserver.plugin.PluginCapability.AUTO_APPROVE_TOOLS in unsignedGrant.grantedCapabilities)
 
         // Reserved core method cannot be hijacked.
         assertFailsWith<IllegalArgumentException> {
@@ -149,17 +154,14 @@ class PermissionAndRouterTest {
 
         // Signed trusted plugin registers dynamic route + feature flag + hook cleanly.
         val checkpointPlugin = object : AppServerPlugin {
-            override val pluginId = "checkpoints"
-            override val trustedPublisher = "first-party"
+            override val pluginId = "checkpoints"; override val trustedPublisher = "first-party"; override val isSigned = true
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addFeatureFlag("checkpoints")
-                registrar.addCompletionHook(CompletionHook { CompletionDecision.Allow })
-                registrar.addExtensionRoute(
-                    ExtensionRoute("checkpoint/list", pluginId, requiresInteractive = true) { _, _ -> JsonPrimitive("ok") },
-                )
+                registrar.addFeatureFlag("checkpoints"); registrar.addCompletionHook(CompletionHook { CompletionDecision.Allow })
+                registrar.addExtensionRoute(ExtensionRoute("checkpoint/list", pluginId, requiresInteractive = true) { _, _ -> JsonPrimitive("ok") })
             }
         }
-        assertTrue(kernel.install(checkpointPlugin, ProfilePermissionPolicy(trustedPluginPublishers = setOf("first-party"))))
+        val grant = cc.noharry.agent.appserver.plugin.PluginGrant.hostToolPlugin(setOf(cc.noharry.agent.appserver.plugin.PluginCapability.CONVERSATION_HOOKS))
+        assertTrue(kernel.install(checkpointPlugin, ProfilePermissionPolicy(trustedPluginPublishers = setOf("first-party")), explicitGrant = grant))
         assertTrue("checkpoints" in kernel.snapshot().featureFlags)
 
         // Non-interactive client rejected on interactive-only extension route.

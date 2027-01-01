@@ -5,6 +5,7 @@ import cc.noharry.agent.kit.board.BoardMemberState
 import cc.noharry.agent.kit.board.BoardMessage
 import cc.noharry.agent.kit.board.BoardSnapshot
 import cc.noharry.agent.kit.board.BoardWakeReservation
+import cc.noharry.agent.kit.execution.AssignmentResultStatus
 import cc.noharry.agent.kit.subagent.AgentHostProfileCeiling
 import cc.noharry.agent.kit.subagent.AgentPreset
 import cc.noharry.agent.kit.subagent.AgentProfilePolicy
@@ -40,7 +41,11 @@ data class SwarmConfig(
     }
 }
 
-/** Specification for adding a new persistent member to a tree's swarm roster. */
+/**
+ * Specification for adding a persistent member to a tree's swarm roster.
+ * Accepts any non-blank human-friendly [name] / [displayName]; the coordinator normalizes a canonical
+ * collision-free `@handle` automatically rather than rejecting the model with regex errors.
+ */
 @ExperimentalAgentRuntimeApi
 data class SwarmMemberSpec(
     val name: String,
@@ -51,24 +56,19 @@ data class SwarmMemberSpec(
     val projectProfileMarkdown: String? = null,
     val authorizationJson: String? = null,
     val initialPromptOverride: String? = null,
+    val displayName: String = name,
+    val operationIdOverride: cc.noharry.agent.store.OperationId? = null,
 ) {
     init {
-        require(NAME_REGEX.matches(name)) {
-            "Swarm member name '$name' must start with a-z/0-9 and use 1..32 of a-z, 0-9, -, _."
-        }
-        require(name.lowercase() !in RESERVED_NAMES) {
+        require(name.isNotBlank()) { "Swarm member name must not be blank." }
+        require(!cc.noharry.agent.kit.execution.HandleNormalizer.isReserved(name)) {
             "Swarm member name '$name' is reserved."
         }
         require(brief.isNotBlank()) { "Swarm member brief must not be blank." }
     }
-
-    companion object {
-        private val NAME_REGEX = Regex("""^[a-z0-9][a-z0-9_-]{0,31}$""")
-        private val RESERVED_NAMES = setOf("all", "coordinator", "lead", "root", "main", "parent")
-    }
 }
 
-/** Point-in-time status of one member in a swarm roster. */
+/** Point-in-time status of one member in a swarm roster, enriched with authoritative [AssignmentResult] state. */
 @ExperimentalAgentRuntimeApi
 @Serializable
 data class SwarmMemberStatus(
@@ -84,6 +84,11 @@ data class SwarmMemberStatus(
     val lastActivityEpochMillis: Long = 0L,
     val activeTurnId: String? = null,
     val closeReason: String? = null,
+    val displayName: String = name,
+    val assignmentId: String? = null,
+    val latestResultStatus: AssignmentResultStatus? = null,
+    val latestResultSummary: String? = null,
+    val missingResultReason: String? = null,
 )
 
 /** Projected swarm roster & deterministic stall health summary for a session tree. */
@@ -113,7 +118,7 @@ data class SwarmStallReport(
     val openTaskIds: List<String>,
 )
 
-/** Structured request delivered to host authorization providers on `swarm_add` (preserving exact turn & resolved policy). */
+/** Structured request delivered to host authorization providers on `swarm_add`. */
 @ExperimentalAgentRuntimeApi
 data class SwarmAuthorizationRequest(
     val treeId: TreeId,
@@ -132,13 +137,10 @@ data class SwarmWakeContext(
     val reservation: BoardWakeReservation? = null,
     val messages: List<BoardMessage> = emptyList(),
     val authorizationJson: String? = member.authorizationJson,
+    val requestId: String? = null,
 )
 
-/**
- * Host seam constructing a [TurnExecutionBinding] for each swarm member turn/wake from its durable
- * [SwarmWakeContext.authorizationJson] and [SwarmWakeContext.policy], ensuring `@mention` wakes
- * and post-crash recovery never widen privileges.
- */
+/** Host seam constructing a [TurnExecutionBinding] for each swarm member attempt/wake. */
 @ExperimentalAgentRuntimeApi
 fun interface SwarmWakeBindingFactory {
     suspend fun buildWakeBinding(context: SwarmWakeContext): TurnExecutionBinding?
@@ -157,13 +159,13 @@ fun interface SwarmWorkspaceProvisioner {
     ): String?
 }
 
-/** Lossless live-push seam bridging Ring-1 `DefaultAgentRuntime.observeStream` into Ring-2 [SwarmCoordinator]. */
+/** Lossless live-push seam observing board stream events. */
 @ExperimentalAgentRuntimeApi
 fun interface BoardStreamObserver {
     fun observe(treeId: TreeId, streamId: cc.noharry.agent.store.StreamId, afterSeq: Long): Flow<StoredEvent>
 }
 
-/** Optional host observer receiving lossless board/roster push callbacks (e.g. AppServer Channel A). */
+/** Optional host observer receiving lossless board/roster push callbacks. */
 @ExperimentalAgentRuntimeApi
 interface SwarmEventListener {
     suspend fun onBoardUpdated(treeId: TreeId, snapshot: BoardSnapshot) {}
@@ -171,7 +173,7 @@ interface SwarmEventListener {
     suspend fun onStallDetected(report: SwarmStallReport) {}
 }
 
-/** Result returned when parking a member via `swarm_wait`. */
+/** Result returned when settling & parking a member via `report_and_park`. */
 @ExperimentalAgentRuntimeApi
 data class SwarmParkResult(
     val memberId: String,
@@ -179,6 +181,7 @@ data class SwarmParkResult(
     val parkedSinceSeq: Long,
     val mentionsOnly: Boolean,
     val hasImmediateUnread: Boolean,
+    val boardMessageSeq: Long? = null,
 )
 
 /** Exact single-pass wake batch selection and rendered prompt guaranteeing 1:1 correspondence. */
@@ -188,27 +191,22 @@ internal data class WakeRenderPlan(
     val prompt: String,
 )
 
-/** Deterministic helper formatting bounded delta wake prompts without leaking directed messages. */
+/** Deterministic helper formatting initial briefs and bounded delta wake prompts. */
 @ExperimentalAgentRuntimeApi
 internal object SwarmPromptFormatter {
     private const val MIN_FULL_FOOTER_LINE_ROOM = 64
     private const val MIN_COMPACT_FOOTER_LINE_ROOM = 32
 
-    fun formatInitialBrief(spec: SwarmMemberSpec, memberId: String, headSeq: Long): String = buildString {
-        appendLine("You are swarm member '${spec.name}' (id=$memberId, preset=${spec.preset.name}).")
+    fun formatInitialBrief(handle: String, displayName: String, preset: AgentPreset, brief: String, memberId: String, headSeq: Long): String = buildString {
+        appendLine("You are swarm member '@$handle' ($displayName, id=$memberId, preset=${preset.name}).")
         appendLine("Board head seq at assignment: #$headSeq.")
         appendLine()
         appendLine("Assignment:")
-        appendLine(spec.brief)
+        appendLine(brief)
         appendLine()
-        append("When finished or blocked, post a concise report publicly via `post_message` mentioning `@coordinator` (omit `directed_to`; avoid `@all` or peer back-and-forth chatter), then call `swarm_wait` as your standalone final tool call.")
+        append("When finished or blocked, call `report_and_park` with your concise `report` summary (or reply clearly with your final findings). Use `post_message` only when sharing live progress or coordinating with peers.")
     }
 
-    /**
-     * Single-pass exact wake planner: computes exact header + footer upfront, always fits the 1st message
-     * (surrogate-safely truncating ONLY when the 1st message alone exceeds remaining budget), then appends
-     * each subsequent message ONLY if the exact rendered prompt stays `<= maxBatchChars`.
-     */
     fun planWakeBatch(
         member: BoardMemberRecord,
         unread: List<BoardMessage>,
@@ -242,7 +240,6 @@ internal object SwarmPromptFormatter {
         return WakeRenderPlan(selected, if (rendered.length <= maxBatchChars) rendered else truncateSurrogateSafe(rendered, maxBatchChars))
     }
 
-    /** Renders ALL already-reserved [messages] for crash recovery, picking the richest footer fitting `<= maxBatchChars`. */
     fun formatReservedWake(
         member: BoardMemberRecord,
         messages: List<BoardMessage>,
@@ -261,7 +258,7 @@ internal object SwarmPromptFormatter {
     }
 
     private fun wakeHeader(member: BoardMemberRecord, count: Int): String =
-        "Swarm wakeup for '${member.name}' (generation=${member.generation}, newMessages=$count):\n"
+        "Swarm wakeup for '@${member.name}' (generation=${member.generation}, newMessages=$count):\n"
 
     private fun messagePrefix(m: BoardMessage): String {
         val tag = if (m.directedTo != null) " [directed]" else if (m.broadcastAll) " [@all]" else ""
@@ -284,11 +281,11 @@ internal object SwarmPromptFormatter {
 
     private fun fullFooter(omitted: Int, lastSeq: Long): String = buildString {
         if (omitted > 0) appendLine("($omitted additional unread messages queued for subsequent wakes; call read_board with since=$lastSeq.)")
-        append("Act only on new assignments; post concise updates to `@coordinator` via `post_message`, then call `swarm_wait`.")
+        append("Act on the new assignment and call `report_and_park` with your concise `report` summary when done.")
     }
 
     private fun compactFooter(omitted: Int, lastSeq: Long): String =
-        (if (omitted > 0) "($omitted more unread; since=$lastSeq)\n" else "") + "Post updates and call swarm_wait."
+        (if (omitted > 0) "($omitted more unread; since=$lastSeq)\n" else "") + "Call report_and_park with your summary when done."
 
     internal fun truncateSurrogateSafe(text: String, maxChars: Int, suffix: String = " [truncated]"): String {
         if (text.length <= maxChars) return text

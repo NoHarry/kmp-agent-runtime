@@ -26,6 +26,7 @@ import cc.noharry.agent.appserver.protocol.UsageDto
 import cc.noharry.agent.appserver.protocol.UsageUpdatedNotification
 import cc.noharry.agent.appserver.core.ServerConnectionSession
 import cc.noharry.agent.appserver.plugin.HostExtensionBridge
+import cc.noharry.agent.appserver.plugin.HostNotificationProjector
 import cc.noharry.agent.session.AgentSession
 import cc.noharry.agent.session.SessionApprovalScope
 import cc.noharry.agent.session.SessionCursor
@@ -47,6 +48,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal sealed interface TerminalProbe {
+    data class FreshTerminal(val terminalSeq: Long) : TerminalProbe
+    data class Absent(val headSeq: Long) : TerminalProbe
+    data object Uncertain : TerminalProbe
+}
+
 /**
  * Dual-channel streaming coordinator:
  * - **Channel A (Durable)**: lossless per-connection cursor replay + live durable `SessionEvent` tailing
@@ -59,6 +66,7 @@ internal class DualChannelStreamPump(
     private val extensionBridge: HostExtensionBridge,
     private val connectionsProvider: suspend () -> List<ServerConnectionSession>,
     private val approvalProxyTargetsProvider: (suspend (SessionId) -> List<SessionId>)? = null,
+    private val notificationProjectorsProvider: (suspend () -> List<HostNotificationProjector>)? = null,
 ) {
     private data class SubscriptionKey(val connectionId: String, val sessionId: SessionId)
     private data class ApprovalKey(val sessionId: SessionId, val approvalId: String)
@@ -115,7 +123,7 @@ internal class DualChannelStreamPump(
         sessionId: SessionId,
         handle: TurnHandle,
         preStartHeadSeq: Long = 0L,
-        freshTerminalCheck: (suspend (SessionId, TurnId, Long) -> Pair<Boolean, Long>)? = null,
+        freshTerminalCheck: (suspend (SessionId, TurnId, Long) -> TerminalProbe)? = null,
     ) {
         val added = mutex.withLock {
             val queue = activeTurns.getOrPut(sessionId) { ArrayDeque() }
@@ -174,10 +182,22 @@ internal class DualChannelStreamPump(
         preStartHeadSeq: Long,
         observedTerminal: TurnEvent?,
         result: TurnResult?,
-        freshTerminalCheck: (suspend (SessionId, TurnId, Long) -> Pair<Boolean, Long>)?,
+        freshTerminalCheck: (suspend (SessionId, TurnId, Long) -> TerminalProbe)?,
     ) {
-        val (freshPersisted, headSeq) = freshTerminalCheck?.invoke(sessionId, turnId, preStartHeadSeq) ?: return
-        if (freshPersisted) return
+        val check = freshTerminalCheck ?: return
+        var probe = check(sessionId, turnId, preStartHeadSeq)
+        if (probe is TerminalProbe.Uncertain) {
+            kotlinx.coroutines.delay(25L)
+            probe = check(sessionId, turnId, preStartHeadSeq)
+        }
+        val headSeq = when (probe) {
+            is TerminalProbe.FreshTerminal -> return
+            is TerminalProbe.Absent -> probe.headSeq
+            TerminalProbe.Uncertain -> {
+                broadcastDurable(sessionId) { conn -> conn.requestResync(sessionId, "TERMINAL_PROBE_UNCERTAIN"); true }
+                return
+            }
+        }
         when (observedTerminal) {
             is TurnEvent.TurnFailed -> broadcastDurable(sessionId) { conn ->
                 conn.deliverDurable(
@@ -320,24 +340,27 @@ internal class DualChannelStreamPump(
         jobs.forEach { it.cancel() }
     }
 
-    private suspend fun deliverDurableEvent(conn: ServerConnectionSession, event: SessionEvent): Boolean = when (event) {
-        is SessionEvent.Extension -> extensionBridge.emitToConnection(conn, event)
-        is SessionEvent.SummaryUpdated -> conn.deliverDurable(
-            ServerNotifications.SESSION_SUMMARY_UPDATED,
-            SessionSummaryUpdatedNotification(event.sessionId.value, event.cursor.seq, toSummaryDto(event.summary)),
-            event.sessionId, event.cursor.seq,
-        )
-        is SessionEvent.SubagentSpawned -> conn.deliverDurable(
-            ServerNotifications.SESSION_SUBAGENT_EVENT,
-            SubagentEventNotification(event.sessionId.value, event.childSessionId.value, event.cursor.seq, "spawned", label = event.label),
-            event.sessionId, event.cursor.seq,
-        )
-        is SessionEvent.SubagentSettled -> conn.deliverDurable(
-            ServerNotifications.SESSION_SUBAGENT_EVENT,
-            SubagentEventNotification(event.sessionId.value, event.childSessionId.value, event.cursor.seq, "settled", status = toTurnStatus(event.status)),
-            event.sessionId, event.cursor.seq,
-        )
-        is SessionEvent.Turn -> deliverDurableTurnEvent(conn, event.sessionId, event.cursor.seq, event.event)
+    private suspend fun deliverDurableEvent(conn: ServerConnectionSession, event: SessionEvent): Boolean {
+        notificationProjectorsProvider?.invoke()?.forEach { projector -> runCatching { projector.onSessionEvent(event) } }
+        return when (event) {
+            is SessionEvent.Extension -> extensionBridge.emitToConnection(conn, event)
+            is SessionEvent.SummaryUpdated -> conn.deliverDurable(
+                ServerNotifications.SESSION_SUMMARY_UPDATED,
+                SessionSummaryUpdatedNotification(event.sessionId.value, event.cursor.seq, toSummaryDto(event.summary)),
+                event.sessionId, event.cursor.seq,
+            )
+            is SessionEvent.SubagentSpawned -> conn.deliverDurable(
+                ServerNotifications.SESSION_SUBAGENT_EVENT,
+                SubagentEventNotification(event.sessionId.value, event.childSessionId.value, event.cursor.seq, "spawned", label = event.label),
+                event.sessionId, event.cursor.seq,
+            )
+            is SessionEvent.SubagentSettled -> conn.deliverDurable(
+                ServerNotifications.SESSION_SUBAGENT_EVENT,
+                SubagentEventNotification(event.sessionId.value, event.childSessionId.value, event.cursor.seq, "settled", status = toTurnStatus(event.status)),
+                event.sessionId, event.cursor.seq,
+            )
+            is SessionEvent.Turn -> deliverDurableTurnEvent(conn, event.sessionId, event.cursor.seq, event.event)
+        }
     }
 
     private suspend fun deliverDurableTurnEvent(conn: ServerConnectionSession, sid: SessionId, seq: Long, ev: TurnEvent): Boolean = when (ev) {
@@ -493,7 +516,7 @@ internal class DualChannelStreamPump(
                 SessionStatus.WAITING_FOR_APPROVAL -> ProtocolSessionStatus.WAITING_FOR_APPROVAL
                 SessionStatus.WAITING_FOR_ANSWER -> ProtocolSessionStatus.WAITING_FOR_ANSWER
             },
-            s.headSeq, s.createdAtEpochMillis, s.updatedAtEpochMillis, s.pendingChildReports,
+            s.headSeq, s.createdAtEpochMillis, s.updatedAtEpochMillis,
         )
 
         fun toUsageDto(u: Usage): UsageDto = UsageDto(u.inputTokens, u.outputTokens, u.reasoningTokens, u.cacheReadTokens, u.cacheWriteTokens)

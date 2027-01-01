@@ -138,6 +138,7 @@ object AgentProfileLoader {
         }
         val mergedDenied = parent.deniedTools + override.deniedTools
         val mergedAllowed = intersectAllowedTools(parent, override.allowedTools, mergedDenied, layer)
+        val nextRestricted = parent.restrictToAllowedTools || parent.allowedTools.isNotEmpty() || override.allowedTools != null
         val nextCanSpawn = override.canSpawn ?: parent.canSpawn
         val nextInstructions = listOf(parent.instructions, override.instructions).filter { it.isNotBlank() }.joinToString("\n\n")
         return parent.copy(
@@ -149,6 +150,7 @@ object AgentProfileLoader {
             allowedTools = mergedAllowed,
             deniedTools = mergedDenied + if (!nextCanSpawn) AgentPresets.SPAWN_TOOLS else emptySet(),
             instructions = nextInstructions,
+            restrictToAllowedTools = nextRestricted,
         )
     }
 
@@ -158,18 +160,19 @@ object AgentProfileLoader {
         mergedDenied: Set<String>,
         layer: String,
     ): Set<String> {
-        if (requested == null) return if (parent.allowedTools.isEmpty()) emptySet() else parent.allowedTools - mergedDenied
-        val deniedCollision = requested.firstOrNull { it in parent.deniedTools }
+        val parentRestricted = parent.restrictToAllowedTools || parent.allowedTools.isNotEmpty()
+        if (requested == null) return if (!parentRestricted) emptySet() else AgentProfilePolicy.subtractDeniedTools(parent.allowedTools, mergedDenied)
+        val deniedCollision = requested.firstOrNull { AgentProfilePolicy.isPatternSubsumedBy(it, parent.deniedTools) }
         if (deniedCollision != null) {
             throw ProfileValidationException("Profile ($layer) cannot re-enable denied tool '$deniedCollision'.")
         }
-        if (parent.allowedTools.isNotEmpty()) {
-            val unauthorized = requested.firstOrNull { it !in parent.allowedTools }
+        if (parentRestricted) {
+            val unauthorized = requested.firstOrNull { !AgentProfilePolicy.isPatternSubsumedBy(it, parent.allowedTools) }
             if (unauthorized != null) {
                 throw ProfileValidationException("Profile ($layer) cannot expand allowedTools with '$unauthorized'.")
             }
         }
-        return requested - mergedDenied
+        return AgentProfilePolicy.subtractDeniedTools(requested, mergedDenied)
     }
 
     private fun parseWorkspaceMode(raw: String): WorkspaceIsolationMode = when (raw.trim().lowercase()) {

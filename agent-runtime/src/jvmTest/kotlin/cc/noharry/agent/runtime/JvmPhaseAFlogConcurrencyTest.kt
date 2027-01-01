@@ -5,6 +5,7 @@ package cc.noharry.agent.runtime
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.TurnInput
 import cc.noharry.agent.TurnStatus
+import cc.noharry.agent.session.CreateChildRequest
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionOptions
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
@@ -15,6 +16,8 @@ import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.model.ModelClient
 import cc.noharry.agent.spi.model.ModelEvent
 import cc.noharry.agent.spi.model.ModelRequest
+import cc.noharry.agent.store.OperationId
+import cc.noharry.agent.store.TreeId
 import cc.noharry.agent.store.file.engine.FlogSessionStore
 import java.nio.file.Files
 import kotlin.test.Test
@@ -42,7 +45,10 @@ class JvmPhaseAFlogConcurrencyTest {
                 RuntimeConfig(model, listOf(parkTool), defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL, dispatcher = Dispatchers.Default),
             )
             val root = rt1.createSession(SessionOptions(sessionId = SessionId("flog-root")))
-            val workers = List(7) { i -> rt1.createChildSession(root.id, label = "worker-$i") }
+            val workers = List(7) { i ->
+                val node = rt1.sessionTree.createChild(CreateChildRequest(OperationId("w-$i"), root.id, SessionOptions(title = "worker-$i"))).node
+                rt1.openSession(node.sessionId)
+            }
 
             val active = (0 until 6).map { i -> workers[i].startTurn(TurnInput.text("slot-$i")) }
             entered.forEach { it.await() }
@@ -55,7 +61,7 @@ class JvmPhaseAFlogConcurrencyTest {
                 assertEquals("parked-$idx", res.finalResponse)
             }
             assertEquals(0, rt1.coordinator.activeTreeCount())
-            assertTrue(rt1.listSubagents(root.id).none { it.active })
+            assertEquals(0, rt1.executionSupervisor.resources(root.id).runningChildTurns)
             rt1.shutdown()
             store1.close()
 

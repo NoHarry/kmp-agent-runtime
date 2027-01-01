@@ -5,6 +5,13 @@ import kotlinx.serialization.Serializable
 /** Canonical wire protocol version (`PROTOCOL_VERSION = 3`, zero legacy `thread/` aliases). */
 const val PROTOCOL_VERSION: Int = 3
 
+/** Canonical capability feature flags negotiated via [InitializeResult.features]. */
+@ExperimentalAppServerApi
+object ProtocolFeatures {
+    const val MULTIAGENT_ASSIGNMENTS_V1: String = "multiagent.assignments.v1"
+    const val SWARM_LAUNCH_V1: String = "swarm.launch.v1"
+}
+
 /** Params or a result with nothing in them, `{}` on the wire. */
 @Serializable
 data object Empty
@@ -103,7 +110,6 @@ data class SessionSummaryDto(
     val headSeq: Long = 0L,
     val createdAtEpochMillis: Long = 0L,
     val updatedAtEpochMillis: Long = 0L,
-    val pendingChildReports: Int = 0,
 )
 
 @ExperimentalAppServerApi

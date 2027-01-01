@@ -6,8 +6,9 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
-import cc.noharry.agent.appserver.core.SwarmAuthorization
-import cc.noharry.agent.appserver.core.SwarmHostConfig
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
+import cc.noharry.agent.appserver.multiagent.SwarmAuthorization
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.BoardUpdatedNotification
 import cc.noharry.agent.appserver.protocol.ConnectionCeilingDto
@@ -103,7 +104,7 @@ class AppServerWave6ESwarmTest {
                     "run-shell-now" in text && "exec_command" !in text -> {
                         emit(ModelEvent.ToolCall("sh1", "exec_command", "{}")); emit(ModelEvent.Completed)
                     }
-                    else -> { emit(ModelEvent.ToolCall("pk1", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
+                    else -> { emit(ModelEvent.ToolCall("pk1", "report_and_park", """{"report":"checked","mentions_only":true}""")); emit(ModelEvent.Completed) }
                 }
             }
         }
@@ -114,11 +115,12 @@ class AppServerWave6ESwarmTest {
         val store = openFlog(dir)
         val shellCalls = AtomicInteger(0); val readCalls = AtomicInteger(0)
         val t1Entered = CompletableDeferred<Unit>(); val t2Queued = CompletableDeferred<Unit>()
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { queuedTurnModel(t1Entered, t2Queued) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(probeProvider(shellCalls, readCalls)), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(probeProvider(shellCalls, readCalls)), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -137,7 +139,7 @@ class AppServerWave6ESwarmTest {
             t2Queued.complete(Unit)
 
             awaitCondition { cRestricted.swarmStatus(sid).members.any { it.name == "qworker" && it.state == SwarmMemberStateDto.PARKED } }
-            val rec = server.swarmCoordinator.board.snapshot(TreeId(sid)).memberByName("qworker")
+            val rec = multiAgent.swarmCoordinator.board.snapshot(TreeId(sid)).memberByName("qworker")
             val auth = SwarmAuthorization.decodeJsonOrNull(rec?.authorizationJson)
             assertNotNull(auth)
             assertFalse("Executing Turn 1 allowShell=false must NOT be widened by queued Turn 2", auth!!.allowShell)
@@ -161,7 +163,7 @@ class AppServerWave6ESwarmTest {
                     wakeSeen.incrementAndGet()
                     emit(ModelEvent.ToolCall("rd1", "read_file", "{}")); emit(ModelEvent.Completed)
                 }
-                else -> { emit(ModelEvent.ToolCall("pk", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
+                else -> { emit(ModelEvent.ToolCall("pk", "report_and_park", """{"report":"checked","mentions_only":true}""")); emit(ModelEvent.Completed) }
             }
         }
     }
@@ -172,11 +174,12 @@ class AppServerWave6ESwarmTest {
         val shellCalls = AtomicInteger(0); val readCalls = AtomicInteger(0); val wakeSeen = AtomicInteger(0)
         var sid = ""
         val store1 = openFlog(dir)
+        val ma1 = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val s1 = AppServer(
             AppServerConfig(
                 store = store1, clientFactory = WireModelClientFactory { profilePersistModel(wakeSeen) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(probeProvider(shellCalls, readCalls)), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(probeProvider(shellCalls, readCalls)), plugins = listOf(ma1),
             ),
         )
         val sc1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -186,7 +189,7 @@ class AppServerWave6ESwarmTest {
             sid = c1.createSession(SessionCreateParams()).sessionId
             c1.startTurn(TurnStartParams(sid, "spawn-profile-root"))
             awaitCondition { c1.swarmStatus(sid).members.any { it.name == "profw" && it.state == SwarmMemberStateDto.PARKED } }
-            val auth = SwarmAuthorization.decodeJsonOrNull(s1.swarmCoordinator.board.snapshot(TreeId(sid)).memberByName("profw")?.authorizationJson)
+            val auth = SwarmAuthorization.decodeJsonOrNull(ma1.swarmCoordinator.board.snapshot(TreeId(sid)).memberByName("profw")?.authorizationJson)
             assertNotNull(auth)
             assertTrue("read_file" in auth!!.deniedTools)
             assertEquals("ISOLATED", auth.workspaceMode)
@@ -194,11 +197,12 @@ class AppServerWave6ESwarmTest {
         } finally { sc1.cancel(); s1.shutdown(); store1.close() }
 
         val store2 = openFlog(dir)
+        val ma2 = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val s2 = AppServer(
             AppServerConfig(
                 store = store2, clientFactory = WireModelClientFactory { profilePersistModel(wakeSeen) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(probeProvider(shellCalls, readCalls)), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(probeProvider(shellCalls, readCalls)), plugins = listOf(ma2),
             ),
         )
         val sc2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -220,10 +224,11 @@ class AppServerWave6ESwarmTest {
             override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
             override fun complete(request: ModelRequest): Flow<ModelEvent> = flow { emit(ModelEvent.TextDelta("ok")); emit(ModelEvent.Completed) }
         }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { idleModel },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL), swarmConfig = SwarmHostConfig(enableTools = true),
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -246,7 +251,7 @@ class AppServerWave6ESwarmTest {
             assertEquals("concurrent-post-B", boardMsgs[p2.seq]?.body)
 
             // Combined snapshot with BOTH a new task AND a new message must emit BOTH notifications on Channel A!
-            server.swarmCoordinator.board.createTask(TreeId(sid), "t-combo", "Combined task", "desc", "coordinator")
+            multiAgent.swarmCoordinator.board.createTask(TreeId(sid), "t-combo", "Combined task", "desc", "coordinator")
             c1.swarmPost(SwarmPostParams(sid, "post-with-task"))
             awaitCondition { notices.any { it.message?.body == "post-with-task" } && notices.any { it.task?.taskId == "t-combo" } }
             assertTrue(notices.any { it.message?.body == "post-with-task" })

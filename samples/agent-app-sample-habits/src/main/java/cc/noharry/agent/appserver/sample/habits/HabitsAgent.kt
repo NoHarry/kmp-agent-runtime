@@ -4,6 +4,7 @@ package cc.noharry.agent.appserver.sample.habits
 import android.content.Context
 import android.util.Log
 import cc.noharry.agent.appserver.AndroidAppServerHost
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.appserver.protocol.ApprovalDecision
 import cc.noharry.agent.appserver.protocol.ApprovalRequestParams
 import cc.noharry.agent.appserver.protocol.ApprovalRespondParams
@@ -66,7 +67,10 @@ object HabitsAgent {
             val host = AndroidAppServerHost.activeOrNull() ?: installHabitsHost(context)
             host.start()
             if (on) {
-                if (id == HabitListPlugin.PLUGIN_ID) host.server.installPlugin(HabitListPlugin(context.applicationContext ?: context))
+                if (id == HabitListPlugin.PLUGIN_ID) {
+                    host.server.uninstallPlugin(id)
+                    host.server.installPlugin(HabitListPlugin(context.applicationContext ?: context), PluginGrant.hostToolPlugin())
+                }
             } else {
                 host.server.uninstallPlugin(id)
             }

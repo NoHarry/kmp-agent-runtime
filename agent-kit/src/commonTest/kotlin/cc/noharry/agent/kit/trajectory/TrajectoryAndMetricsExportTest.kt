@@ -34,7 +34,7 @@ class TrajectoryAndMetricsExportTest {
         PendingEvent(streamId, "v2.tool.result", """{"turnId":"turn-1","callId":"c2","tool":"edit_file","output":"conflict","status":"FAILED","errorCode":"PATCH_FAILED"}""", turnId, "sp-1", 1_550L),
         PendingEvent(streamId, "ext.board.task_created", """{"taskId":"t1"}""", turnId, "sp-1", 1_600L),
         PendingEvent(streamId, "v2.turn.repaired", """{"turnId":"turn-1","spanId":"sp-1","reason":"recovered"}""", turnId, "sp-1", 1_700L),
-        PendingEvent(streamId, "v2.turn.finished", """{"turnId":"turn-1","spanId":"sp-1","status":"COMPLETED","finalResponse":"All green","outcome":"COMPLETED","usage":{"in":120,"out":45,"reason":15,"cr":30,"cw":10}}""", turnId, "sp-1", 2_100L),
+        PendingEvent(streamId, "v2.turn.finished", """{"turnId":"turn-1","spanId":"sp-1","status":"COMPLETED","finalResponse":"All green","outcome":"SUCCEEDED","usage":{"in":120,"out":45,"reason":15,"cr":30,"cw":10}}""", turnId, "sp-1", 2_100L),
     )
 
     @Test

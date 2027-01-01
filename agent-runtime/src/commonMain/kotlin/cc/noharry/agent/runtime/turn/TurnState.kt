@@ -11,6 +11,8 @@ import cc.noharry.agent.Usage
 import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.tools.FrozenApprovedInvocation
 import cc.noharry.agent.session.CompletionDecision
+import cc.noharry.agent.session.CompletionOrigin
+import cc.noharry.agent.session.ConsumptionReceipt
 import cc.noharry.agent.session.SessionApprovalScope
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
@@ -85,6 +87,7 @@ internal data class TurnState(
     val pendingSteers: List<QueuedSteer> = emptyList(),
     val pendingChallengeHints: List<String> = emptyList(),
     val proposedFinalText: String = "",
+    val proposedCompletionOrigin: CompletionOrigin = CompletionOrigin.MODEL_FINAL,
     val usage: Usage = Usage(),
     val deadlineEpochMillis: Long? = null,
     val interrupted: Boolean = false,
@@ -95,7 +98,7 @@ internal data class TurnState(
 
 /** Input events processed deterministically by [TurnStateMachine.decide]. */
 internal sealed interface TurnCommand {
-    data class Start(val inputText: String, val shown: String? = null) : TurnCommand
+    data class Start(val inputText: String, val shown: String? = null, val requestId: String? = null) : TurnCommand
     data class ModelProduced(
         val text: String,
         val reasoning: String? = null,
@@ -132,6 +135,8 @@ internal sealed interface TurnCommand {
         val proposeTurnCompletion: Boolean = false,
         val proposedCompletionText: String? = null,
         val modelOutput: String? = null,
+        val consumptionReceipts: List<ConsumptionReceipt> = emptyList(),
+        val reconciledOperations: List<cc.noharry.agent.spi.OperationResolution> = emptyList(),
     ) : TurnCommand
     data class ToolBatchCompleted(
         val results: List<ToolCompleted>,
@@ -196,6 +201,7 @@ internal data class TurnDecision(
     val durability: DurabilityMode = DurabilityMode.BARRIER_SYNC,
     val eventsToCommit: List<KernelEvent> = emptyList(),
     val effects: List<TurnEffect> = emptyList(),
+    val consumptionReceipts: List<ConsumptionReceipt> = emptyList(),
 )
 
 internal fun Usage.plusUsage(delta: Usage): Usage = Usage(

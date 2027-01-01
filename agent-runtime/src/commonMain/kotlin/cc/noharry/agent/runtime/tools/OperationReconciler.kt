@@ -35,6 +35,8 @@ internal data class TrackedOperation(
 internal class OperationReconciler {
     private val operations = linkedMapOf<String, TrackedOperation>()
 
+    fun copy(): OperationReconciler = OperationReconciler().also { it.operations.putAll(operations) }
+
     fun declareRequired(operationId: String, providerId: String, toolName: String): TrackedOperation {
         val existing = operations[operationId]
         if (existing != null && existing.isSatisfied) return existing

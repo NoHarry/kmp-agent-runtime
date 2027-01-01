@@ -18,6 +18,7 @@ import org.json.JSONObject
 /** Canonical [AppServerPlugin] counting note words and contributing a rule block. */
 class NoteStatsPlugin(private val context: Context) : AppServerPlugin {
     override val pluginId: String = "note-stats"
+    override val isSigned: Boolean = true
 
     override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
         registrar.addToolProvider(NoteStats(context))

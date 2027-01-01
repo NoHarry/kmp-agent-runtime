@@ -13,6 +13,8 @@ import cc.noharry.agent.Usage
 import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.tools.REQUIRED_ACTION_UNRESOLVED_CODE
 import cc.noharry.agent.session.CompletionDecision
+import cc.noharry.agent.session.CompletionOrigin
+import cc.noharry.agent.session.ConsumptionReceipt
 import cc.noharry.agent.session.SessionApprovalScope
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.ToolSource
@@ -50,7 +52,7 @@ internal object TurnStateMachine {
 
     private fun onStart(state: TurnState, cmd: TurnCommand.Start): TurnDecision {
         if (state.phase != TurnPhase.READY) return TurnDecision(state)
-        val started = KernelEvent.TurnStarted(state.turnId, state.spanId, cmd.inputText, cmd.shown)
+        val started = KernelEvent.TurnStarted(state.turnId, state.spanId, cmd.inputText, cmd.shown, cmd.requestId)
         return TurnDecision(state.copy(phase = TurnPhase.RUNNING, round = 1), DurabilityMode.BARRIER_SYNC, listOf(started), listOf(TurnEffect.RunModelRound(1)))
     }
 
@@ -67,7 +69,10 @@ internal object TurnStateMachine {
         if (base.pendingSteers.isNotEmpty()) {
             return advanceRoundOrFail(base.copy(usage = updatedUsage, pendingSteers = emptyList()), usageEvents + assistantEv, DurabilityMode.NO_SYNC)
         }
-        val verifying = base.copy(phase = TurnPhase.VERIFYING, proposedFinalText = cmd.text, usage = updatedUsage, roundToolBatchSize = 0)
+        val verifying = base.copy(
+            phase = TurnPhase.VERIFYING, proposedFinalText = cmd.text,
+            proposedCompletionOrigin = CompletionOrigin.MODEL_FINAL, usage = updatedUsage, roundToolBatchSize = 0,
+        )
         return TurnDecision(verifying, DurabilityMode.NO_SYNC, usageEvents + assistantEv, listOf(TurnEffect.EvaluateCompletionHooks(cmd.text, base.round)))
     }
 
@@ -170,17 +175,21 @@ internal object TurnStateMachine {
 
     private fun onToolCompleted(state: TurnState, cmd: TurnCommand.ToolCompleted): TurnDecision {
         val events = toolResultEvents(state.turnId, cmd)
+        val receipts = if (cmd.status == ItemStatus.COMPLETED) cmd.consumptionReceipts else emptyList()
+        val durability = if (receipts.isNotEmpty()) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC
         val standaloneProposal = cmd.proposeTurnCompletion && state.roundToolBatchSize == 1 && state.pendingToolQueue.isEmpty()
-        return continueAfterTool(state, events, DurabilityMode.NO_SYNC, standaloneProposal, cmd.proposedCompletionText)
+        return continueAfterTool(state, events, durability, standaloneProposal, cmd.proposedCompletionText, receipts)
     }
 
     private fun onToolBatchCompleted(state: TurnState, cmd: TurnCommand.ToolBatchCompleted): TurnDecision {
         val events = cmd.results.flatMap { toolResultEvents(state.turnId, it) }
+        val receipts = cmd.results.filter { it.status == ItemStatus.COMPLETED }.flatMap { it.consumptionReceipts }
+        val durability = if (receipts.isNotEmpty()) DurabilityMode.BARRIER_SYNC else DurabilityMode.NO_SYNC
         val nextQueue = if (cmd.remainingCalls.isNotEmpty()) cmd.remainingCalls + state.pendingToolQueue else state.pendingToolQueue
         val next = state.copy(toolCallCount = state.toolCallCount + cmd.results.size, pendingToolQueue = nextQueue)
         val last = cmd.results.lastOrNull()
         val standaloneProposal = last != null && last.proposeTurnCompletion && state.roundToolBatchSize == 1 && nextQueue.isEmpty()
-        return continueAfterTool(next, events, DurabilityMode.NO_SYNC, standaloneProposal, last?.proposedCompletionText)
+        return continueAfterTool(next, events, durability, standaloneProposal, last?.proposedCompletionText, receipts)
     }
 
     private fun onToolBatchSettled(state: TurnState, cmd: TurnCommand.ToolBatchSettled): TurnDecision {
@@ -216,24 +225,28 @@ internal object TurnStateMachine {
         durability: DurabilityMode,
         proposeTurnCompletion: Boolean = false,
         proposedCompletionText: String? = null,
+        consumptionReceipts: List<ConsumptionReceipt> = emptyList(),
     ): TurnDecision {
         if (state.interrupted) {
-            val finished = finishEvent(state, TurnStatus.INTERRUPTED, "", errorCode = "INTERRUPTED", errorMessage = "Interrupted")
+            val finished = finishEvent(state, TurnStatus.INTERRUPTED, "", errorCode = "INTERRUPTED", errorMessage = "Interrupted", origin = CompletionOrigin.INTERRUPTED)
             val next = state.copy(phase = TurnPhase.TERMINAL, activeApproval = null, pendingToolQueue = emptyList(), finalStatus = TurnStatus.INTERRUPTED)
-            return TurnDecision(next, DurabilityMode.BARRIER_SYNC, events + closeActiveApprovalEvent(state, "Interrupted") + finished, listOf(TurnEffect.Finalize(TurnStatus.INTERRUPTED, "")))
+            return TurnDecision(next, DurabilityMode.BARRIER_SYNC, events + closeActiveApprovalEvent(state, "Interrupted") + finished, listOf(TurnEffect.Finalize(TurnStatus.INTERRUPTED, "")), consumptionReceipts)
         }
         if (state.pendingToolQueue.isNotEmpty()) {
-            return dispatchNextToolStep(state, state.pendingToolQueue, events, durability)
+            return dispatchNextToolStep(state, state.pendingToolQueue, events, durability).copy(consumptionReceipts = consumptionReceipts)
         }
         if (proposeTurnCompletion) {
             if (state.pendingSteers.isNotEmpty()) {
-                return advanceRoundOrFail(state.copy(pendingSteers = emptyList(), roundToolBatchSize = 0), events, durability)
+                return advanceRoundOrFail(state.copy(pendingSteers = emptyList(), roundToolBatchSize = 0), events, durability).copy(consumptionReceipts = consumptionReceipts)
             }
             val proposed = proposedCompletionText.orEmpty()
-            val verifying = state.copy(phase = TurnPhase.VERIFYING, proposedFinalText = proposed, roundToolBatchSize = 0)
-            return TurnDecision(verifying, durability, events, listOf(TurnEffect.EvaluateCompletionHooks(proposed, state.round)))
+            val verifying = state.copy(
+                phase = TurnPhase.VERIFYING, proposedFinalText = proposed,
+                proposedCompletionOrigin = CompletionOrigin.TOOL_PROPOSED, roundToolBatchSize = 0,
+            )
+            return TurnDecision(verifying, durability, events, listOf(TurnEffect.EvaluateCompletionHooks(proposed, state.round)), consumptionReceipts)
         }
-        return advanceRoundOrFail(state.copy(roundToolBatchSize = 0), events, durability)
+        return advanceRoundOrFail(state.copy(roundToolBatchSize = 0), events, durability).copy(consumptionReceipts = consumptionReceipts)
     }
 
     private fun onQuestionAsked(state: TurnState, cmd: TurnCommand.QuestionAsked): TurnDecision {
@@ -286,7 +299,10 @@ internal object TurnStateMachine {
     }
 
     private fun finalizeSuccess(state: TurnState): TurnDecision {
-        val finished = finishEvent(state, TurnStatus.COMPLETED, state.proposedFinalText, outcome = RuntimeCompletionOutcome.SUCCEEDED)
+        val finished = finishEvent(
+            state, TurnStatus.COMPLETED, state.proposedFinalText,
+            outcome = RuntimeCompletionOutcome.SUCCEEDED, origin = state.proposedCompletionOrigin,
+        )
         return TurnDecision(
             state.copy(phase = TurnPhase.TERMINAL, finalStatus = TurnStatus.COMPLETED), DurabilityMode.BARRIER_SYNC,
             listOf(finished), listOf(TurnEffect.Finalize(TurnStatus.COMPLETED, state.proposedFinalText)),
@@ -295,7 +311,7 @@ internal object TurnStateMachine {
 
     private fun onInterrupt(state: TurnState, cmd: TurnCommand.InterruptRequested): TurnDecision {
         val error = TurnError("INTERRUPTED", cmd.reason, recoverable = true)
-        val finished = finishEvent(state, TurnStatus.INTERRUPTED, state.proposedFinalText, error.code, error.message, true, RuntimeCompletionOutcome.BLOCKED)
+        val finished = finishEvent(state, TurnStatus.INTERRUPTED, state.proposedFinalText, error.code, error.message, true, RuntimeCompletionOutcome.BLOCKED, origin = CompletionOrigin.INTERRUPTED)
         val next = state.copy(
             phase = TurnPhase.TERMINAL, interrupted = true, activeApproval = null, activeQuestionId = null,
             pendingToolQueue = emptyList(), pendingChallengeHints = emptyList(), finalStatus = TurnStatus.INTERRUPTED, error = error,
@@ -311,7 +327,7 @@ internal object TurnStateMachine {
         unresolvedCodes: List<String> = emptyList(),
     ): TurnDecision {
         val error = TurnError(code, message, recoverable)
-        val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, code, message, recoverable, RuntimeCompletionOutcome.FAILED, unresolvedCodes)
+        val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, code, message, recoverable, RuntimeCompletionOutcome.FAILED, unresolvedCodes, CompletionOrigin.FAILED)
         val next = state.copy(
             phase = TurnPhase.TERMINAL, activeApproval = null, activeQuestionId = null,
             pendingToolQueue = emptyList(), pendingChallengeHints = emptyList(), finalStatus = TurnStatus.FAILED, error = error,
@@ -327,7 +343,7 @@ internal object TurnStateMachine {
     private fun advanceRoundOrFail(state: TurnState, events: List<KernelEvent>, durability: DurabilityMode): TurnDecision {
         if (state.round >= state.budget.maxRounds) {
             val err = TurnError(RuntimeErrorCode.MODEL_LOOP_BUDGET_EXCEEDED.wireCode, "Exceeded maxRounds (${state.budget.maxRounds}).", false)
-            val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, err.code, err.message, outcome = RuntimeCompletionOutcome.FAILED)
+            val finished = finishEvent(state, TurnStatus.FAILED, state.proposedFinalText, err.code, err.message, outcome = RuntimeCompletionOutcome.FAILED, origin = CompletionOrigin.FAILED)
             val terminal = state.copy(
                 phase = TurnPhase.TERMINAL, activeApproval = null, pendingChallengeHints = emptyList(),
                 finalStatus = TurnStatus.FAILED, error = err,
@@ -347,7 +363,8 @@ internal object TurnStateMachine {
         recoverable: Boolean = false,
         outcome: RuntimeCompletionOutcome? = null,
         unresolvedCodes: List<String> = emptyList(),
+        origin: CompletionOrigin? = null,
     ): KernelEvent.TurnFinished = KernelEvent.TurnFinished(
-        state.turnId, state.spanId, status, finalResponse, errorCode, errorMessage, recoverable, state.usage, outcome, unresolvedCodes,
+        state.turnId, state.spanId, status, finalResponse, errorCode, errorMessage, recoverable, state.usage, outcome, unresolvedCodes, origin,
     )
 }

@@ -13,9 +13,7 @@ import cc.noharry.agent.runtime.session.SessionProjector
 import cc.noharry.agent.runtime.session.TreeCommitRequest
 import cc.noharry.agent.runtime.session.TreeCoordinator
 import cc.noharry.agent.runtime.session.TreePin
-import cc.noharry.agent.runtime.subagent.SubagentCoordinator
-import cc.noharry.agent.runtime.subagent.SubagentReportStatus
-import cc.noharry.agent.runtime.subagent.SubagentSettleRequest
+import cc.noharry.agent.session.CompletionOrigin
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.reliability.RuntimeCompletionOutcome
@@ -32,44 +30,30 @@ internal data class RepairReport(
     val repairedTurnId: TurnId? = null,
     val repairedCallIds: List<String> = emptyList(),
     val repairedApprovalIds: List<String> = emptyList(),
-    val reconciledChildren: List<SessionId> = emptyList(),
 ) {
     val didRepair: Boolean
-        get() = repairedTurnId != null || repairedCallIds.isNotEmpty() ||
-            repairedApprovalIds.isNotEmpty() || reconciledChildren.isNotEmpty()
+        get() = repairedTurnId != null || repairedCallIds.isNotEmpty() || repairedApprovalIds.isNotEmpty()
 }
 
 /**
- * Owner-only crash/takeover recovery enforcing `BC-2` & `BC-3`:
+ * Owner-only crash/takeover recovery enforcing `BC-2`:
  * - Resolves cut approvals as `PROCESS_ENDED`.
  * - Records `TurnRepaired` so open acting tool calls project `TOOL_OUTCOME_UNKNOWN` and `callId`s stay reusable.
  * - Closes open turn spans as `INTERRUPTED` (`PROCESS_ENDED`), restoring `IDLE` with zero pending requests.
- * - Reconciles orphaned unsettled one-shot children WITHOUT cancelling live running child sessions during normal parent turns.
  */
 internal object TurnRepair {
     const val REASON_PROCESS_ENDED: String = "PROCESS_ENDED"
-    const val REASON_CHILD_LOG_MISSING: String = "CHILD_LOG_MISSING"
 
     suspend fun repairIfNeeded(
         treeId: TreeId,
         sessionId: SessionId,
         pin: TreePin,
         coordinator: TreeCoordinator,
-        subagents: SubagentCoordinator? = null,
-        cancelActiveChildren: Boolean = false,
-        isSessionActive: suspend (SessionId) -> Boolean = { false },
     ): RepairReport {
         val record = coordinator.store.getSummary(sessionId, includeDeleted = false) ?: return RepairReport()
         val storedEvents = coordinator.store.loadEvents(treeId, StreamId.forSession(sessionId))
         val projected = SessionProjector.project(record, storedEvents, coordinator.redactor)
-        val repairedTurn = repairOpenTurn(treeId, sessionId, pin, coordinator, projected)
-        val reconciledChildren = if (subagents != null) {
-            reconcileUnsettledChildren(
-                treeId, sessionId, storedEvents.map(SessionEventCodec::decode),
-                coordinator, subagents, cancelActiveChildren, isSessionActive,
-            )
-        } else emptyList()
-        return repairedTurn.copy(reconciledChildren = reconciledChildren)
+        return repairOpenTurn(treeId, sessionId, pin, coordinator, projected)
     }
 
     private suspend fun repairOpenTurn(
@@ -89,11 +73,14 @@ internal object TurnRepair {
         val now = coordinator.nowMillis()
         val events = buildRepairEvents(sessionId, turnId, spanId, openCalls, openApprovals, now, coordinator.redactor)
         val req = TreeCommitRequest(
-            OperationId("repair:${sessionId.value}:${turnId.value}:$spanId:${projected.cursor.seq}"),
+            OperationId("k:repair:${sessionId.value}:${turnId.value}:$spanId:${projected.cursor.seq}"),
             durability = DurabilityMode.BARRIER_SYNC, events = events,
-            summaryPatch = SummaryPatch(sessionId = sessionId, updatedAtEpochMillis = now), epoch = pin.epoch,
+            summaryPatch = SummaryPatch(sessionId = sessionId, updatedAtEpochMillis = now),
+            expectedHeads = mapOf(StreamId.forSession(sessionId) to projected.cursor.seq),
+            epoch = pin.epoch,
         )
         val res = coordinator.commit(treeId, req)
+        if (res is CommitResult.Conflict) return RepairReport()
         if (res !is CommitResult.Committed && res !is CommitResult.Duplicate) {
             throw IllegalStateException("TurnRepair commit failed for '${sessionId.value}': $res")
         }
@@ -122,62 +109,13 @@ internal object TurnRepair {
         add(
             SessionEventCodec.encode(
                 stream,
-                KernelEvent.TurnFinished(turnId, spanId, TurnStatus.INTERRUPTED, "", REASON_PROCESS_ENDED, "Turn interrupted by process termination.", true, outcome = RuntimeCompletionOutcome.BLOCKED),
+                KernelEvent.TurnFinished(
+                    turnId, spanId, TurnStatus.INTERRUPTED, "", REASON_PROCESS_ENDED,
+                    "Turn interrupted by process termination.", true,
+                    outcome = RuntimeCompletionOutcome.BLOCKED, origin = CompletionOrigin.CRASH_REPAIRED,
+                ),
                 turnId, spanId, now, redactor,
             ),
         )
-    }
-
-    private suspend fun reconcileUnsettledChildren(
-        treeId: TreeId,
-        parentSessionId: SessionId,
-        parentDecoded: List<KernelEvent>,
-        coordinator: TreeCoordinator,
-        subagents: SubagentCoordinator,
-        cancelActiveChildren: Boolean,
-        isSessionActive: suspend (SessionId) -> Boolean,
-    ): List<SessionId> {
-        val spawned = parentDecoded.filterIsInstance<KernelEvent.SubagentSpawned>().map { it.childSessionId }.distinct()
-        if (spawned.isEmpty()) return emptyList()
-        val settled = parentDecoded.filterIsInstance<KernelEvent.SubagentSettled>().mapTo(hashSetOf()) { it.childSessionId }
-        val reconciled = mutableListOf<SessionId>()
-        for (childId in spawned) {
-            if (childId in settled) continue
-            val live = subagents.isChildJobActive(childId) || isSessionActive(childId)
-            if (live && !cancelActiveChildren) continue
-            if (live) subagents.cancelAndJoinActiveChild(childId)
-            if (subagents.isChildSettled(treeId, parentSessionId, childId)) {
-                reconciled += childId
-                continue
-            }
-            val childEvents = coordinator.store.loadEvents(treeId, StreamId.forSession(childId))
-            subagents.settleChild(buildChildSettlement(treeId, parentSessionId, childId, childEvents.map(SessionEventCodec::decode)))
-            reconciled += childId
-        }
-        return reconciled
-    }
-
-    private fun buildChildSettlement(
-        treeId: TreeId,
-        parentSessionId: SessionId,
-        childId: SessionId,
-        childEvents: List<KernelEvent>,
-    ): SubagentSettleRequest {
-        if (childEvents.isEmpty()) {
-            return SubagentSettleRequest(treeId, parentSessionId, childId, SubagentReportStatus.CANCELLED, REASON_CHILD_LOG_MISSING, REASON_CHILD_LOG_MISSING, errorMessage = REASON_CHILD_LOG_MISSING)
-        }
-        val terminal = childEvents.filterIsInstance<KernelEvent.TurnFinished>().lastOrNull()
-        return when (terminal?.status) {
-            TurnStatus.COMPLETED -> SubagentSettleRequest(treeId, parentSessionId, childId, SubagentReportStatus.COMPLETED, terminal.finalResponse, usage = terminal.usage)
-            TurnStatus.FAILED -> {
-                val msg = listOfNotNull(terminal.errorCode, terminal.errorMessage).joinToString(": ").ifBlank { "FAILED" }
-                SubagentSettleRequest(treeId, parentSessionId, childId, SubagentReportStatus.FAILED, msg, errorMessage = msg, usage = terminal.usage)
-            }
-            TurnStatus.INTERRUPTED -> {
-                val msg = terminal.errorMessage ?: REASON_PROCESS_ENDED
-                SubagentSettleRequest(treeId, parentSessionId, childId, SubagentReportStatus.CANCELLED, msg, errorMessage = msg, usage = terminal.usage)
-            }
-            else -> SubagentSettleRequest(treeId, parentSessionId, childId, SubagentReportStatus.CANCELLED, REASON_PROCESS_ENDED, REASON_PROCESS_ENDED, errorMessage = REASON_PROCESS_ENDED)
-        }
     }
 }

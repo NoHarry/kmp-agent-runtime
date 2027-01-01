@@ -2,48 +2,60 @@
 
 package cc.noharry.agent.runtime.session
 
-import cc.noharry.agent.Usage
+import cc.noharry.agent.runtime.DefaultAgentRuntime
+import cc.noharry.agent.runtime.RuntimeConfig
+import cc.noharry.agent.session.CreateChildRequest
+import cc.noharry.agent.session.ExtensionBatch
 import cc.noharry.agent.session.ExtensionContribution
 import cc.noharry.agent.session.ExtensionDurability
 import cc.noharry.agent.session.ExtensionEventRecord
+import cc.noharry.agent.session.ExtensionStream
+import cc.noharry.agent.session.ExtensionWrite
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionOptions
-import cc.noharry.agent.session.TurnId
+import cc.noharry.agent.session.WorkMutation
+import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
+import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.model.ModelEvent
+import cc.noharry.agent.spi.model.ModelRequest
 import cc.noharry.agent.store.CommitResult
+import cc.noharry.agent.store.DeliveryId
 import cc.noharry.agent.store.DurabilityMode
 import cc.noharry.agent.store.MemorySessionStore
+import cc.noharry.agent.store.OperationId
 import cc.noharry.agent.store.SessionStore
 import cc.noharry.agent.store.TreeId
 import cc.noharry.agent.store.file.engine.FlogSessionStore
 import cc.noharry.agent.store.file.platform.FlogConfig
-import cc.noharry.agent.runtime.subagent.SubagentCoordinator
-import cc.noharry.agent.runtime.subagent.SubagentReportStatus
-import cc.noharry.agent.runtime.subagent.SubagentSettleRequest
-import cc.noharry.agent.runtime.subagent.SubagentSpawnRequest
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 
-/** Proves identical V2 session, extension, and subagent durability semantics on `MemorySessionStore` and on-disk `FlogSessionStore`. */
+/** Proves identical V2 session, extension, child-tree, and durable work semantics on `MemorySessionStore` and on-disk `FlogSessionStore`. */
 class SessionFlogParityTest {
+    private val noopModel = object : ModelClient {
+        override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
+        override fun complete(request: ModelRequest): Flow<ModelEvent> = flow { emit(ModelEvent.Completed) }
+    }
+
     @Test
-    fun sessionExtensionAndSubagentRestartParityOnMemoryStore() = runTest {
+    fun sessionExtensionAndChildWorkRestartParityOnMemoryStore() = runTest {
         val store = MemorySessionStore()
-        verifyEndToEndRestartScenario(backgroundScope, openStore = { store }, closeStore = { })
+        verifyEndToEndRestartScenario(openStore = { store }, closeStore = { })
         store.close()
     }
 
     @Test
-    fun sessionExtensionAndSubagentRestartParityOnDiskFlogStore() = runTest {
+    fun sessionExtensionAndChildWorkRestartParityOnDiskFlogStore() = runTest {
         val dir = Files.createTempDirectory("v2-session-flog-parity").toFile()
         try {
             verifyEndToEndRestartScenario(
-                backgroundScope,
                 openStore = { FlogSessionStore(dir.absolutePath, FlogConfig(defaultDurability = DurabilityMode.BARRIER_SYNC)) },
                 closeStore = { it.close() },
             )
@@ -53,76 +65,98 @@ class SessionFlogParityTest {
     }
 
     private suspend fun verifyEndToEndRestartScenario(
-        scope: CoroutineScope,
         openStore: () -> SessionStore,
         closeStore: suspend (SessionStore) -> Unit,
     ) {
         val clock = longArrayOf(10_000L)
-        val (rootId, reportKey) = seedBeforeRestart(scope, openStore, closeStore, clock)
-        verifyAfterRestartAndTombstone(scope, openStore, closeStore, clock, rootId, reportKey)
+        val (rootId, deliveryId) = seedBeforeRestart(openStore, closeStore, clock)
+        verifyAfterRestartAndTombstone(openStore, closeStore, clock, rootId, deliveryId)
     }
 
     private suspend fun seedBeforeRestart(
-        scope: CoroutineScope,
         openStore: () -> SessionStore,
         closeStore: suspend (SessionStore) -> Unit,
         clock: LongArray,
-    ): Pair<SessionId, String> {
+    ): Pair<SessionId, DeliveryId> {
         val s1 = openStore()
-        val c1 = TreeCoordinator(s1, RecordRedactor(), scope, nowMillis = { ++clock[0] })
-        val d1 = SessionDirectory(c1)
-        val sub1 = SubagentCoordinator(c1, d1)
-        val root = d1.createSession(SessionOptions(sessionId = SessionId("s-parity"), alias = "car-main", title = "Car"))
+        val rt1 = DefaultAgentRuntime(s1, RuntimeConfig(modelClient = noopModel, nowMillis = { ++clock[0] }))
+        val root = rt1.createSession(SessionOptions(sessionId = SessionId("s-parity"), alias = "car-main", title = "Car"))
         val treeId = TreeId(root.id.value)
         assertIs<CommitResult.Committed>(
-            c1.contributeExtension(
-                treeId,
+            rt1.contributeExtension(
+                root.id,
                 ExtensionContribution(
                     operationId = "ext-1", streamId = root.id.value, durability = ExtensionDurability.BARRIER,
                     events = listOf(ExtensionEventRecord("board", "posted", """{"k":"v"}""")),
                 ),
             ),
         )
-        val child1 = sub1.spawnChild(SubagentSpawnRequest(treeId, root.id, "call-1", "check tires"))
-        val report = sub1.settleChild(
-            SubagentSettleRequest(treeId, root.id, child1.childSessionId, SubagentReportStatus.COMPLETED, "34 psi", usage = Usage(5, 3)),
+        val child1 = rt1.sessionTree.createChild(CreateChildRequest(OperationId("call-1"), root.id, SessionOptions(title = "check tires"))).node
+        val deliveryId = DeliveryId("del:${child1.sessionId.value}:a1")
+        val ext = rt1.scopedExtensions(setOf("exec"))
+        val stream = ExtensionStream("exec.delivery")
+        assertIs<CommitResult.Committed>(
+            ext.commit(
+                treeId,
+                ExtensionBatch(
+                    operationId = OperationId("settle-1"),
+                    durability = ExtensionDurability.BARRIER,
+                    events = listOf(ExtensionWrite(stream, "exec", "settled", """{"output":"34 psi"}""")),
+                    work = listOf(WorkMutation.Enqueue(deliveryId, stream, "result", """{"output":"34 psi"}""")),
+                ),
+            ),
         )
-        assertEquals(1, sub1.claimPendingReports(treeId, root.id, "wait-1", TurnId("t1"), "sp1").size)
-        c1.quiesceAll()
+        assertIs<CommitResult.Committed>(
+            ext.commit(
+                treeId,
+                ExtensionBatch(OperationId("claim-1"), work = listOf(WorkMutation.Claim(deliveryId, "tok-1", "wait-1"))),
+            ),
+        )
+        rt1.shutdown()
         closeStore(s1)
-        return root.id to report.reportKey
+        return root.id to deliveryId
     }
 
     private suspend fun verifyAfterRestartAndTombstone(
-        scope: CoroutineScope,
         openStore: () -> SessionStore,
         closeStore: suspend (SessionStore) -> Unit,
         clock: LongArray,
         rootId: SessionId,
-        reportKey: String,
+        deliveryId: DeliveryId,
     ) {
         val treeId = TreeId(rootId.value)
         val s2 = openStore()
-        val c2 = TreeCoordinator(s2, RecordRedactor(), scope, nowMillis = { ++clock[0] })
-        val d2 = SessionDirectory(c2)
-        val sub2 = SubagentCoordinator(c2, d2)
+        val rt2 = DefaultAgentRuntime(s2, RuntimeConfig(modelClient = noopModel, nowMillis = { ++clock[0] }))
+        val ext2 = rt2.scopedExtensions(setOf("exec"))
+        val stream = ExtensionStream("exec.delivery")
 
-        assertEquals("Car", d2.openByAlias("car-main").title)
-        assertEquals(listOf(reportKey), sub2.inspectPendingReports(treeId, rootId).map { it.reportKey })
-        assertEquals(1, sub2.claimPendingReports(treeId, rootId, "wait-2", TurnId("t2"), "sp2").size)
-        assertTrue(sub2.acknowledgeDelivery(treeId, rootId, reportKey, "wait-2", TurnId("t2"), "sp2", reportTurnCreated = true))
-        assertTrue(sub2.inspectPendingReports(treeId, rootId).isEmpty())
+        assertEquals("Car", rt2.openByAlias("car-main").snapshot().summary.title)
+        assertEquals(listOf(deliveryId), ext2.pendingWork(treeId, stream).map { it.deliveryId })
+        assertIs<CommitResult.Committed>(
+            ext2.commit(
+                treeId,
+                ExtensionBatch(OperationId("claim-2"), work = listOf(WorkMutation.Claim(deliveryId, "tok-2", "wait-2", takeover = true, expectedPreviousToken = "tok-1"))),
+            ),
+        )
+        assertIs<CommitResult.Committed>(
+            ext2.commit(
+                treeId,
+                ExtensionBatch(OperationId("ack-1"), work = listOf(WorkMutation.Complete(deliveryId, "tok-2"))),
+            ),
+        )
+        assertTrue(ext2.pendingWork(treeId, stream).isEmpty())
 
-        val child2 = sub2.spawnChild(SubagentSpawnRequest(treeId, rootId, "call-2", "check oil"))
-        assertEquals("sub-2", child2.localId)
-        assertTrue(d2.deleteSession(rootId))
-        c2.quiesceAll()
+        val child2 = rt2.sessionTree.createChild(CreateChildRequest(OperationId("call-2"), rootId, SessionOptions(title = "check oil"))).node
+        assertEquals(2, rt2.sessionTree.listChildren(rootId).items.size)
+        assertEquals(rootId, child2.parentId)
+        assertTrue(rt2.deleteSession(rootId))
+        rt2.shutdown()
         closeStore(s2)
 
         val s3 = openStore()
-        val c3 = TreeCoordinator(s3, RecordRedactor(), scope, nowMillis = { ++clock[0] })
-        assertFailsWith<NoSuchElementException> { SessionDirectory(c3).openSession(rootId) }
-        c3.quiesceAll()
+        val rt3 = DefaultAgentRuntime(s3, RuntimeConfig(modelClient = noopModel, nowMillis = { ++clock[0] }))
+        assertFailsWith<NoSuchElementException> { rt3.openSession(rootId) }
+        rt3.shutdown()
         closeStore(s3)
     }
 }

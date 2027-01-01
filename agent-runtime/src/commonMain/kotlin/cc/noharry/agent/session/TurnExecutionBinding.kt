@@ -8,6 +8,7 @@ import cc.noharry.agent.TurnError
 import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.RuntimeEffectKind
+import cc.noharry.agent.spi.ToolAccess
 import cc.noharry.agent.spi.ToolExecutionTrustLevel
 import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.model.ModelClient
@@ -146,6 +147,8 @@ data class TurnExecutionBinding(
     val toolOutcomeListener: ToolOutcomeListener? = null,
     val requestId: String? = null,
     val approvalPolicy: ApprovalPolicy? = null,
+    @property:ExperimentalAgentRuntimeApi
+    val toolAccess: ToolAccess? = null,
 ) {
     init {
         require(providerConcurrency == null || providerConcurrency > 0) { "providerConcurrency must be positive." }

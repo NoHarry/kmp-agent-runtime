@@ -186,10 +186,10 @@ internal class ToolBatchExecutor(
                     message = interruptReason?.takeIf { it.isNotBlank() } ?: "Turn interrupted before tool completed.",
                 )
             }
-            settledOutcomes += settled
-            withContext(NonCancellable) {
+            val persisted = withContext(NonCancellable) {
                 executor.persistSettledToolResult(state, batch[i].call, batch[i].ready, startedItems[i], settled, exec)
             }
+            settledOutcomes += persisted
         }
         for (i in batch.indices) {
             executor.notifySettledToolOutcome(state, batch[i].call, batch[i].ready, settledOutcomes[i], exec)
@@ -214,7 +214,7 @@ internal class ToolBatchExecutor(
     private fun wrapSingleResult(step: InterpretResult, remainingCalls: List<PendingToolCall>): InterpretResult {
         val cmd = step.command
         return if (cmd is TurnCommand.ToolCompleted) {
-            InterpretResult(TurnCommand.ToolBatchCompleted(listOf(cmd), remainingCalls), step.postCommitEvents)
+            InterpretResult(TurnCommand.ToolBatchCompleted(listOf(cmd), remainingCalls), step.postCommitEvents, step.postCommitOutcomes)
         } else {
             step
         }

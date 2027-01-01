@@ -259,13 +259,19 @@ class FlogSessionStore internal constructor(
         }
 
     override suspend fun listPendingWork(treeId: TreeId, targetStreamId: StreamId?): List<WorkItem> =
-        withContext(ioDispatcher) {
-            ensureOpen()
-            FlogPaths.validateTreeId(treeId)
-            val state = loadReadableState(getOrCreateHandle(treeId)) ?: return@withContext emptyList()
-            if (state.deleted) return@withContext emptyList()
-            state.workItems.values.filter { it.status in PENDING_WORK_STATUSES && (targetStreamId == null || it.targetStreamId == targetStreamId) }
-        }
+        listWork(treeId, targetStreamId, PENDING_WORK_STATUSES)
+
+    override suspend fun listWork(
+        treeId: TreeId,
+        targetStreamId: StreamId?,
+        statuses: Set<WorkStatus>,
+    ): List<WorkItem> = withContext(ioDispatcher) {
+        ensureOpen()
+        FlogPaths.validateTreeId(treeId)
+        val state = loadReadableState(getOrCreateHandle(treeId)) ?: return@withContext emptyList()
+        if (state.deleted) return@withContext emptyList()
+        state.workItems.values.filter { it.status in statuses && (targetStreamId == null || it.targetStreamId == targetStreamId) }
+    }
 
     override suspend fun deleteTree(treeId: TreeId, authority: WriteAuthority?, deletedAtEpochMillis: Long): DeleteTreeResult =
         withContext(ioDispatcher) {

@@ -52,6 +52,7 @@ CROSS_MODULE_EXPERIMENTAL_ENTRY_POINTS = (
     )),
     ("agent-kit", ROOT / "agent-kit" / "src" / "commonMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver", (
         "cc.noharry.agent.appserver.models.CoreModelsPlugin",
+        "cc.noharry.agent.appserver.multiagent.MultiAgentPlugin",
     )),
     ("agent-kit", ROOT / "agent-kit" / "src" / "androidMain" / "kotlin" / "cc" / "noharry" / "agent" / "appserver", (
         "cc.noharry.agent.appserver.models.ModelsPlugin",

@@ -12,6 +12,7 @@ import cc.noharry.agent.session.CompletionDecision
 import cc.noharry.agent.session.CompletionHook
 import cc.noharry.agent.session.ContextContribution
 import cc.noharry.agent.session.ContextContributor
+import cc.noharry.agent.session.CreateChildRequest
 import cc.noharry.agent.session.ExtensionContribution
 import cc.noharry.agent.session.ExtensionEventRecord
 import cc.noharry.agent.session.SessionEvent
@@ -25,6 +26,7 @@ import cc.noharry.agent.session.TurnExecutionBinding
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.session.TurnLifecycleHook
 import cc.noharry.agent.session.TurnLifecycleOutcome
+import cc.noharry.agent.session.TurnLookup
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
 import cc.noharry.agent.spi.RuntimeEffectKind
 import cc.noharry.agent.spi.SessionRunConflictPolicy
@@ -398,7 +400,7 @@ class TurnHardeningTest {
     }
 
     @Test
-    fun deadlineExpiresAcrossApprovalWaitAndSubagentRepairCancelsAndJoinsChild() = runTest {
+    fun deadlineExpiresAcrossApprovalWaitAndCloseSubtreeCancelsActiveChild() = runTest {
         val store = MemorySessionStore()
         val blockingModel = object : ModelClient {
             override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
@@ -422,7 +424,6 @@ class TurnHardeningTest {
         assertEquals(TurnStatus.FAILED, approvalTimeoutRes.status)
         assertEquals(RuntimeErrorCode.MODEL_LOOP_TIMEOUT.wireCode, approvalTimeoutRes.error?.code)
 
-        // Subagent spawn + TurnRepair cancels & joins active child BEFORE settling.
         val childStarted = CompletableDeferred<Unit>()
         val slowChildModel = object : ModelClient {
             override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
@@ -433,17 +434,18 @@ class TurnHardeningTest {
             }
         }
         val parent = runtime.createSession(SessionOptions(sessionId = SessionId("parent-sub")))
-        val launched = runtime.spawnSubagentRun(
-            parentSessionId = parent.id, callId = "call-sub-1", prompt = "do child work",
+        val childNode = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-sub-1"), parent.id)).node
+        val childHandle = runtime.openSession(childNode.sessionId).startTurn(
+            TurnInput.text("do child work"),
             binding = TurnExecutionBinding(modelClient = slowChildModel),
         )
         childStarted.await()
-        assertTrue(runtime.subagents.isChildJobActive(launched.spawn.childSessionId))
+        assertEquals(1, runtime.executionSupervisor.resources(parent.id).runningChildTurns)
 
-        val repair = runtime.repairSession(parent.id)
-        assertTrue(launched.spawn.childSessionId in repair.reconciledChildren)
-        assertFalse(runtime.subagents.isChildJobActive(launched.spawn.childSessionId))
-        assertTrue(runtime.subagents.isChildSettled(TreeId(parent.id.value), parent.id, launched.spawn.childSessionId))
+        val closed = runtime.sessionTree.closeSubtree(childNode.sessionId, "stopped")
+        assertTrue(childNode.sessionId in closed.closedSessionIds)
+        assertEquals(TurnStatus.INTERRUPTED, childHandle.await().status)
+        assertEquals(0, runtime.executionSupervisor.resources(parent.id).runningChildTurns)
         runtime.shutdown()
     }
 
@@ -495,7 +497,7 @@ class TurnHardeningTest {
     }
 
     @Test
-    fun realSubagentAwaitWaitsForLiveChildCompletion() = runTest {
+    fun childTurnHandleAndTurnOutcomeReaderTrackLiveChildCompletion() = runTest {
         val store = MemorySessionStore()
         val runtime = DefaultAgentRuntime(store, RuntimeConfig(modelClient = simpleModel { listOf(ModelEvent.Completed) }))
         val parent = runtime.createSession()
@@ -508,21 +510,24 @@ class TurnHardeningTest {
                 emit(ModelEvent.Completed)
             }
         }
-        val spawned = runtime.spawnSubagentRun(
-            parentSessionId = parent.id, callId = "call-wait", prompt = "compute",
-            binding = TurnExecutionBinding(modelClient = childModel),
+        val childNode = runtime.sessionTree.createChild(CreateChildRequest(OperationId("call-wait"), parent.id)).node
+        val handle = runtime.openSession(childNode.sessionId).startTurn(
+            TurnInput.text("compute"),
+            binding = TurnExecutionBinding(modelClient = childModel, requestId = "req-wait"),
         )
         var settledBeforeRelease = false
         val waiter = launch {
-            val report = runtime.subagents.awaitChild(TreeId(parent.id.value), parent.id, spawned.spawn.childSessionId)
-            settledBeforeRelease = report != null
+            handle.await()
+            settledBeforeRelease = true
         }
         delay(30L)
-        assertFalse(settledBeforeRelease, "awaitChild must wait for active child, not return immediately")
+        assertFalse(settledBeforeRelease, "handle.await must wait for active child, not return immediately")
+        assertIs<TurnLookup.Running>(runtime.turnOutcomes.resolveRequest(childNode.sessionId, "req-wait"))
         childGate.complete(Unit)
         waiter.join()
         assertTrue(settledBeforeRelease)
-        assertEquals("child-answer", spawned.awaitReport().modelPayload)
+        val finished = assertIs<TurnLookup.Finished>(runtime.turnOutcomes.resolveRequest(childNode.sessionId, "req-wait"))
+        assertEquals("child-answer", finished.outcome.finalResponse)
         runtime.shutdown()
     }
 

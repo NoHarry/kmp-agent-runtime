@@ -7,11 +7,9 @@ import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
-import cc.noharry.agent.appserver.core.SwarmHostConfig
-import cc.noharry.agent.appserver.plugin.AppServerPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
 import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
-import cc.noharry.agent.appserver.plugin.PluginRegistrar
-import cc.noharry.agent.appserver.plugin.PluginRuntimeBridge
 import cc.noharry.agent.appserver.protocol.ApprovalDecision
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.ApprovalRequestParams
@@ -34,7 +32,6 @@ import cc.noharry.agent.appserver.protocol.UsageUpdatedNotification
 import cc.noharry.agent.appserver.protocol.client.AppClient
 import cc.noharry.agent.appserver.protocol.transport.InProcessChannels
 import cc.noharry.agent.kit.subagent.AgentPreset
-import cc.noharry.agent.kit.subagent.SubagentToolProvider
 import cc.noharry.agent.kit.swarm.SwarmMemberSpec
 import cc.noharry.agent.model.WireModelClientFactory
 import cc.noharry.agent.session.ExtensionContribution
@@ -111,7 +108,7 @@ class SubagentProxiedApprovalAndStreamingTest {
                     emit(ModelEvent.Completed)
                 }
                 else -> {
-                    emit(ModelEvent.ToolCall("pk", "swarm_wait", """{"mentions_only":true}"""))
+                    emit(ModelEvent.ToolCall("pk", "report_and_park", """{"mentions_only":true}"""))
                     emit(ModelEvent.Completed)
                 }
             }
@@ -122,11 +119,12 @@ class SubagentProxiedApprovalAndStreamingTest {
     fun swarmMemberProxiesApprovalToRootSubscriberUnderAskAndAllowsBoardTools() = runBlocking {
         val writes = AtomicInteger(0)
         val seenRequests = CopyOnWriteArrayList<ApprovalRequestParams>()
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = MemorySessionStore(), clientFactory = WireModelClientFactory { swarmAskModel() },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.ASK, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(writeProbe(writes)), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(writeProbe(writes)), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -139,8 +137,8 @@ class SubagentProxiedApprovalAndStreamingTest {
             val rootSid = rootClient.createSession(SessionCreateParams()).sessionId
             rootClient.subscribe(rootSid)
             val treeId = TreeId(rootSid)
-            val auth = server.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER)
-            val member = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w1", AgentPreset.WORKER, "do-write", authorizationJson = auth.encodeJson()))
+            val auth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER)
+            val member = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w1", AgentPreset.WORKER, "do-write", authorizationJson = auth.encodeJson()))
             withTimeout(6_000L) {
                 while (rootClient.swarmStatus(rootSid).members.firstOrNull { it.name == "w1" }?.state != SwarmMemberStateDto.PARKED) delay(20L)
             }
@@ -156,11 +154,12 @@ class SubagentProxiedApprovalAndStreamingTest {
     @Test
     fun swarmMemberFailsClosedWithInteractionUnavailableWhenNoInteractiveSubscriberExists() = runBlocking {
         val writes = AtomicInteger(0)
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = MemorySessionStore(), clientFactory = WireModelClientFactory { swarmAskModel() },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.ASK, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(writeProbe(writes)), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(writeProbe(writes)), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -172,8 +171,8 @@ class SubagentProxiedApprovalAndStreamingTest {
             val rootSid = headless.createSession(SessionCreateParams()).sessionId
             headless.subscribe(rootSid)
             val treeId = TreeId(rootSid)
-            val auth = server.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER)
-            val member = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w-no-ui", AgentPreset.WORKER, "do-write", authorizationJson = auth.encodeJson()))
+            val auth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER)
+            val member = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w-no-ui", AgentPreset.WORKER, "do-write", authorizationJson = auth.encodeJson()))
             withTimeout(6_000L) {
                 while (headless.swarmStatus(rootSid).members.firstOrNull { it.name == "w-no-ui" }?.state != SwarmMemberStateDto.PARKED) delay(20L)
             }
@@ -198,11 +197,12 @@ class SubagentProxiedApprovalAndStreamingTest {
                 emit(ModelEvent.Completed)
             }
         }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = MemorySessionStore(), clientFactory = WireModelClientFactory { streamingModel },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
-                swarmConfig = SwarmHostConfig(enableTools = true),
+                plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -213,8 +213,8 @@ class SubagentProxiedApprovalAndStreamingTest {
             val client = attach(server, scope, "c-stream").also { it.initialize(InitializeParams("tui")) }
             val rootSid = client.createSession(SessionCreateParams()).sessionId
             val treeId = TreeId(rootSid)
-            val auth = server.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.EXPLORER)
-            val member = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("streamer", AgentPreset.EXPLORER, "stream", authorizationJson = auth.encodeJson()))
+            val auth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.EXPLORER)
+            val member = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("streamer", AgentPreset.EXPLORER, "stream", authorizationJson = auth.encodeJson()))
             client.subscribe(member.sessionId, focus = false)
             val j1 = scope.launch(start = CoroutineStart.UNDISPATCHED) { client.notificationsOf(ServerNotifications.ITEM_DELTA).collect { if (it.sessionId == member.sessionId) deltas += it } }
             val j2 = scope.launch(start = CoroutineStart.UNDISPATCHED) { client.notificationsOf(ServerNotifications.USAGE_UPDATED).collect { if (it.sessionId == member.sessionId) usages += it } }
@@ -248,27 +248,23 @@ class SubagentProxiedApprovalAndStreamingTest {
         }
     }
 
-    private fun createAskServer(writes: AtomicInteger): AppServer {
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "sub-ask"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(SubagentToolProvider(runtimeBridge.subagentHost!!, runtimeBridge::subagentChildBinding))
-            }
-        }
-        return AppServer(
+    private fun createAskServer(writes: AtomicInteger): Pair<AppServer, MultiAgentPlugin> {
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSubagentTools = true))
+        val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { oneShotAskModel() },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.ASK, allowUnsignedPackages = true),
-                toolProviders = listOf(writeProbe(writes)), plugins = listOf(subPlugin),
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.ASK),
+                toolProviders = listOf(writeProbe(writes)), plugins = listOf(multiAgent),
             ),
         )
+        return server to multiAgent
     }
 
     @Test
     fun oneShotSubagentProxiesApprovalAndPlanModeBlocksWrites() = runBlocking {
         val writes = AtomicInteger(0)
         val seenRequests = CopyOnWriteArrayList<ApprovalRequestParams>()
-        val server = createAskServer(writes)
+        val (server, multiAgent) = createAskServer(writes)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             server.start()
@@ -281,7 +277,7 @@ class SubagentProxiedApprovalAndStreamingTest {
             assertFalse(server.effectiveProfilePolicy().shellEnabled)
             assertFalse(server.effectiveProfilePolicy().fileEditEnabled)
             val sid = c.createSession(SessionCreateParams()).sessionId
-            val planAuth = server.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
+            val planAuth = multiAgent.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
             assertFalse(planAuth.allowShell || planAuth.allowFileEdit)
             c.subscribe(sid)
             val planDone = scope.async(start = CoroutineStart.UNDISPATCHED) { c.notificationsOf(ServerNotifications.TURN_COMPLETED).first { it.sessionId == sid } }
@@ -303,7 +299,7 @@ class SubagentProxiedApprovalAndStreamingTest {
 
     @Test
     fun questionOwnershipRejectsOutsiderAndDisconnectFailsClosed() = runBlocking {
-        val server = createAskServer(AtomicInteger(0))
+        val (server, _) = createAskServer(AtomicInteger(0))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             server.start()

@@ -3,6 +3,14 @@ package cc.noharry.agent.appserver.protocol.client
 import cc.noharry.agent.appserver.protocol.ApprovalRequestParams
 import cc.noharry.agent.appserver.protocol.ApprovalRespondParams
 import cc.noharry.agent.appserver.protocol.ApprovalRespondResult
+import cc.noharry.agent.appserver.protocol.AssignmentAwaitParams
+import cc.noharry.agent.appserver.protocol.AssignmentAwaitResult
+import cc.noharry.agent.appserver.protocol.AssignmentCancelParams
+import cc.noharry.agent.appserver.protocol.AssignmentCancelResult
+import cc.noharry.agent.appserver.protocol.AssignmentListParams
+import cc.noharry.agent.appserver.protocol.AssignmentListResult
+import cc.noharry.agent.appserver.protocol.AssignmentReadParams
+import cc.noharry.agent.appserver.protocol.AssignmentReadResult
 import cc.noharry.agent.appserver.protocol.ClientNotifications
 import cc.noharry.agent.appserver.protocol.ClientRequests
 import cc.noharry.agent.appserver.protocol.ConfigConnectParams
@@ -40,6 +48,8 @@ import cc.noharry.agent.appserver.protocol.SwarmBoardParams
 import cc.noharry.agent.appserver.protocol.SwarmBoardResult
 import cc.noharry.agent.appserver.protocol.SwarmCloseParams
 import cc.noharry.agent.appserver.protocol.SwarmCloseResult
+import cc.noharry.agent.appserver.protocol.SwarmLaunchParams
+import cc.noharry.agent.appserver.protocol.SwarmLaunchResult
 import cc.noharry.agent.appserver.protocol.SwarmPostParams
 import cc.noharry.agent.appserver.protocol.SwarmPostResult
 import cc.noharry.agent.appserver.protocol.SwarmStatusParams
@@ -236,6 +246,21 @@ class AppClient(
 
     suspend fun swarmClose(params: SwarmCloseParams): SwarmCloseResult =
         request(ClientRequests.SWARM_CLOSE, params)
+
+    suspend fun swarmLaunch(params: SwarmLaunchParams): SwarmLaunchResult =
+        request(ClientRequests.SWARM_LAUNCH, params)
+
+    suspend fun listAssignments(params: AssignmentListParams): AssignmentListResult =
+        request(ClientRequests.ASSIGNMENT_LIST, params)
+
+    suspend fun readAssignment(params: AssignmentReadParams): AssignmentReadResult =
+        request(ClientRequests.ASSIGNMENT_READ, params)
+
+    suspend fun awaitAssignment(params: AssignmentAwaitParams): AssignmentAwaitResult =
+        request(ClientRequests.ASSIGNMENT_AWAIT, params)
+
+    suspend fun cancelAssignment(params: AssignmentCancelParams): AssignmentCancelResult =
+        request(ClientRequests.ASSIGNMENT_CANCEL, params)
 
     suspend fun getConfig(): ConfigSnapshotDto = request(ClientRequests.CONFIG_GET, Empty)
 

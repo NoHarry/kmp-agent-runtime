@@ -59,9 +59,9 @@ internal data class ProjectedSession(
     val totalUsage: Usage,
     val openToolCalls: Map<String, OpenToolCallState>,
     val openApprovals: Map<String, OpenApprovalState>,
-    val undeliveredReportKeys: Set<String>,
     val lastObservedInputTokens: Int? = null,
     val lastObservedPromptChars: Int? = null,
+    val closed: Boolean = false,
 ) {
     fun toSnapshot(): SessionSnapshot = SessionSnapshot(
         summary = summary,
@@ -129,7 +129,7 @@ internal object SessionProjector {
             workspaceId = record.workspaceId, title = record.title?.let(redactor::redactHostView),
             userTitleSet = record.userTitleSet, pinned = record.pinned, status = status,
             headSeq = maxOf(record.headSeq, acc.headSeq), createdAtEpochMillis = record.createdAtEpochMillis,
-            updatedAtEpochMillis = record.updatedAtEpochMillis, pendingChildReports = acc.undeliveredReports.size,
+            updatedAtEpochMillis = record.updatedAtEpochMillis,
             lastOutcome = acc.lastOutcome, approvalPolicy = acc.genesisApprovalPolicy,
             instructions = acc.genesisInstructions?.let(redactor::redactHostView), model = acc.genesisModel,
         )
@@ -138,9 +138,8 @@ internal object SessionProjector {
             openSpanId = acc.openSpanId, items = acc.items.toList(), pendingRequests = pendingReqs,
             modelHistory = acc.history.toList(), totalUsage = acc.totalUsage(),
             openToolCalls = acc.openTools.toMap(), openApprovals = acc.openApprovals.toMap(),
-            undeliveredReportKeys = acc.undeliveredReports.toSet(),
             lastObservedInputTokens = acc.lastObservedInputTokens,
-            lastObservedPromptChars = acc.lastObservedPromptChars,
+            lastObservedPromptChars = acc.lastObservedPromptChars, closed = acc.closed,
         )
     }
 
@@ -161,9 +160,9 @@ internal object SessionProjector {
         val deferredAfterTools = mutableListOf<ModelMessage>()
         val usageByTurn = linkedMapOf<TurnId, Usage>()
         val terminalUsageTurns = hashSetOf<TurnId>()
-        val undeliveredReports = linkedSetOf<String>()
         var lastObservedInputTokens: Int? = null
         var lastObservedPromptChars: Int? = null
+        var closed: Boolean = false
         var activeResponseGroupId: String? = null
         var activeResponseGroupAssistantEnd: Int = -1
         val activeResponseGroupCallIds = linkedSetOf<String>()
@@ -203,9 +202,6 @@ internal object SessionProjector {
             }
             is KernelEvent.TurnFinished -> foldTurnFinished(acc, id, e, redactor)
             is KernelEvent.TurnRepaired -> foldTurnRepaired(acc, e)
-            is KernelEvent.SubagentStalled -> { acc.undeliveredReports += e.reportKey }
-            is KernelEvent.SubagentSettled -> { acc.undeliveredReports += e.reportKey }
-            is KernelEvent.SubagentDelivered -> { acc.undeliveredReports -= e.reportKey }
             is KernelEvent.SessionCreated -> {
                 acc.genesisApprovalPolicy = e.approvalPolicy
                 acc.genesisInstructions = e.instructions
@@ -215,8 +211,11 @@ internal object SessionProjector {
             is KernelEvent.ModelRequestRecorded -> {
                 e.promptChars?.takeIf { it > 0 }?.let { acc.lastObservedPromptChars = it }
             }
+            is KernelEvent.SessionClosed -> { acc.closed = true }
             is KernelEvent.SessionForked,
-            is KernelEvent.SubagentSpawned, is KernelEvent.SubagentDeliveryClaimed,
+            is KernelEvent.SubagentSpawned, is KernelEvent.SubagentStalled,
+            is KernelEvent.SubagentSettled, is KernelEvent.SubagentDeliveryClaimed,
+            is KernelEvent.SubagentDelivered,
             is KernelEvent.Extension, is KernelEvent.Unknown,
             -> Unit
         }

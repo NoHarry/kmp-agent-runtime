@@ -67,7 +67,6 @@ data class SessionSummary(
     val headSeq: Long = 0L,
     val createdAtEpochMillis: Long,
     val updatedAtEpochMillis: Long,
-    val pendingChildReports: Int = 0,
     val lastOutcome: RuntimeCompletionOutcome? = null,
     val approvalPolicy: ApprovalPolicy? = null,
     val instructions: String? = null,
@@ -75,7 +74,6 @@ data class SessionSummary(
 ) {
     init {
         require(headSeq >= 0L) { "headSeq must not be negative." }
-        require(pendingChildReports >= 0) { "pendingChildReports must not be negative." }
     }
 }
 

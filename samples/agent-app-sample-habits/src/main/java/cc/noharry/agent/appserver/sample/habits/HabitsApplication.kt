@@ -6,6 +6,7 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.AndroidAppServerHost
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.model.WireModelClientFactory
 
 private const val HABITS_INSTRUCTIONS =
@@ -30,6 +31,7 @@ fun installHabitsHost(context: Context): AndroidAppServerHost = AndroidAppServer
             systemInstructions = HABITS_INSTRUCTIONS,
             toolProviders = base.toolProviders,
             plugins = base.plugins,
+            pluginGrants = mapOf(HabitListPlugin.PLUGIN_ID to PluginGrant.hostToolPlugin()),
         )
     },
 )

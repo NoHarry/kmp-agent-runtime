@@ -5,6 +5,7 @@ package cc.noharry.agent.store
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.TurnId
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.UseSerializers
 
 /** Event to append atomically as part of a [SessionChange]. */
@@ -140,10 +141,15 @@ sealed interface WorkChange {
         val claimToken: String,
         val claimedBy: String,
         override val recordedAtEpochMillis: Long,
+        @Transient val allowTakeover: Boolean = false,
+        @Transient val expectedPreviousToken: String? = null,
     ) : WorkChange {
         init {
             require(claimToken.isNotBlank()) { "WorkChange.Claim claimToken must not be blank." }
             require(claimedBy.isNotBlank()) { "WorkChange.Claim claimedBy must not be blank." }
+            require(expectedPreviousToken == null || expectedPreviousToken.isNotBlank()) {
+                "WorkChange.Claim expectedPreviousToken must not be blank."
+            }
         }
     }
 

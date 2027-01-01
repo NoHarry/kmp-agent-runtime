@@ -60,6 +60,7 @@ class TimerApplication : Application() {
 /** Dynamically installable canonical [AppServerPlugin] providing kitchen cup-to-ml conversion. */
 object KitchenMeasuresPlugin : AppServerPlugin {
     override val pluginId: String = "com.example.kitchen.measures"
+    override val isSigned: Boolean = true
 
     override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
         registrar.addToolProvider(KitchenMeasuresTools)

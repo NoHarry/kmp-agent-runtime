@@ -77,7 +77,6 @@ internal class SessionRpcRouter(
     private val streamPump: DualChannelStreamPump,
     private val extensionRouter: ExtensionRpcRouter,
 ) {
-    private val swarmHandler = SwarmRpcHandler(server)
     suspend fun handle(connection: ServerConnectionSession, request: JsonRpcRequest): JsonElement? = try {
         dispatch(connection, request)
     } catch (t: Throwable) {
@@ -122,8 +121,6 @@ internal class SessionRpcRouter(
             ClientRequests.CONFIG_RELOAD.name -> encode(ConfigSnapshotDto.serializer(), handleConfigReload(req.params))
             ClientRequests.CONFIG_FETCH_MODELS.name -> encode(ConfigFetchModelsResult.serializer(), handleFetchModels(conn, ceiling, req.params))
             else -> {
-                val (swarmHandled, swarmResult) = swarmHandler.tryHandle(conn, req)
-                if (swarmHandled) return swarmResult
                 val ctx = ExtensionRpcContext(conn.connectionId, req.method, ceiling, conn.focusedSession()?.value)
                 val (handled, result) = extensionRouter.dispatch(req.method, req.params, ctx)
                 if (handled) result else throw RpcErrorMapper.methodNotFound(req.method)
@@ -213,10 +210,8 @@ internal class SessionRpcRouter(
             val limited = if (allItems.size > p.limit) allItems.takeLast(p.limit) else allItems
             return SessionReadResult(DualChannelStreamPump.toSummaryDto(snap.summary), snap.cursor.seq, snap.activeTurnId?.value, limited, allItems.size > limited.size)
         }
-        val rec = server.config.store.getSummary(sid, includeDeleted = true)
-            ?: throw RpcErrorMapper.rejected(RpcErrorMapper.CODE_SESSION_NOT_FOUND, "Session '${p.sessionId}' not found.")
-        val events = server.config.store.loadEvents(rec.treeId, StreamId.forSession(sid))
-        val page = SessionReadProjector.projectPage(events, p.afterSeq, p.beforeSeq, p.limit, server::redactText)
+        val entries = server.readAllJournalEntries(sid)
+        val page = SessionReadProjector.projectEntries(entries, p.afterSeq, p.beforeSeq, p.limit, server::redactText)
         val redactedItems = page.items.map { server.redactItemDto(it) }
         return SessionReadResult(
             summary = DualChannelStreamPump.toSummaryDto(snap.summary),
@@ -269,10 +264,10 @@ internal class SessionRpcRouter(
         val p = decode(SessionSubscribeParams.serializer(), raw)
         val sid = SessionId(p.sessionId)
         val session = openOrReject(sid)
+        server.notifySessionAttached(sid)
         val snap = session.snapshot()
         if (p.focus) conn.setFocus(sid)
         streamPump.subscribe(conn, session, p.afterSeq)
-        server.config.store.getSummary(sid)?.treeId?.let { server.swarmHost.ensureTreeAttached(it) }
         return SessionSubscribeResult(sid.value, snap.cursor.seq, snap.activeTurnId?.value)
     }
 
@@ -284,7 +279,7 @@ internal class SessionRpcRouter(
     private suspend fun handleExportMetrics(raw: JsonElement?): SessionExportMetricsResult {
         val p = decode(SessionExportMetricsParams.serializer(), raw)
         val sid = SessionId(p.sessionId)
-        val record = server.config.store.getSummary(sid, includeDeleted = true)
+        val record = server.config.store.getSummary(sid, includeDeleted = false)
             ?: throw RpcErrorMapper.rejected(RpcErrorMapper.CODE_SESSION_NOT_FOUND, "Session '${p.sessionId}' not found.")
         return SessionExportMetricsResult(p.sessionId, "metrics-export.v1", server.exportMetricsJson(record.treeId, sid))
     }

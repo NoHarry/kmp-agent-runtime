@@ -25,6 +25,7 @@ import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
 import cc.noharry.agent.appserver.plugin.AppServerPlugin
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.appserver.plugin.PluginRegistrar
 import cc.noharry.agent.appserver.plugin.PluginRuntimeBridge
 import cc.noharry.agent.model.WireModelClientFactory
@@ -122,6 +123,7 @@ class AppServerHardeningTest {
         val tools = DynamicPluginTools()
         val plugin = object : AppServerPlugin {
             override val pluginId = "plugin-tools"
+            override val isSigned = true
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
                 registrar.addToolProvider(tools); registrar.addFeatureFlag("dyn-tools")
             }
@@ -131,6 +133,7 @@ class AppServerHardeningTest {
                 store = MemorySessionStore(), clientFactory = WireModelClientFactory { toolRequestingModel() }, profileId = "sec-prof",
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, true, true, SandboxMode.AUTO, "/ws"),
                 plugins = listOf(plugin),
+                pluginGrants = mapOf(plugin.pluginId to PluginGrant.hostToolPlugin()),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -272,6 +275,7 @@ class AppServerHardeningTest {
         }
         val plugin = object : AppServerPlugin {
             override val pluginId = "checkpoint-hook"
+            override val isSigned = true
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
                 registrar.addTurnLifecycleHook(object : HostTurnLifecycleHook {
                     override suspend fun beforeTurn(sessionId: SessionId, turnId: TurnId, interactive: Boolean) { events += "beforeTurn:${turnId.value}" }
@@ -280,7 +284,7 @@ class AppServerHardeningTest {
                 })
             }
         }
-        val server = AppServer(AppServerConfig(MemorySessionStore(), WireModelClientFactory { model }, plugins = listOf(plugin)))
+        val server = AppServer(AppServerConfig(MemorySessionStore(), WireModelClientFactory { model }, plugins = listOf(plugin), pluginGrants = mapOf(plugin.pluginId to PluginGrant.hostToolPlugin())))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             server.start()
@@ -344,12 +348,19 @@ class AppServerHardeningTest {
         val hookInstantiations = AtomicInteger(0)
         val plugin = object : AppServerPlugin {
             override val pluginId = "metrics-plugin"
+            override val isSigned = true
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
                 registrar.addToolProvider(DynamicPluginTools())
                 registrar.addCompletionHookFactory { hookInstantiations.incrementAndGet(); CompletionHook { CompletionDecision.Allow } }
             }
         }
-        val server = AppServer(AppServerConfig(MemorySessionStore(), WireModelClientFactory { metricsModel() }, plugins = listOf(plugin)))
+        val server = AppServer(
+            AppServerConfig(
+                MemorySessionStore(), WireModelClientFactory { metricsModel() },
+                plugins = listOf(plugin),
+                pluginGrants = mapOf(plugin.pluginId to PluginGrant.hostToolPlugin(setOf(cc.noharry.agent.appserver.plugin.PluginCapability.CONVERSATION_HOOKS))),
+            ),
+        )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             server.start()

@@ -2,29 +2,37 @@
 
 package cc.noharry.agent.kit
 
+import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.ItemStatus
-import cc.noharry.agent.SteerResult
-import cc.noharry.agent.TurnOptions
-import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.kit.coding.CodingVerificationHook
+import cc.noharry.agent.kit.execution.ChildExecutionBindingFactory
+import cc.noharry.agent.kit.execution.ChildExecutionService
+import cc.noharry.agent.kit.execution.ExecutionConfig
 import cc.noharry.agent.kit.subagent.SubagentToolProvider
+import cc.noharry.agent.runtime.DefaultAgentRuntime
+import cc.noharry.agent.runtime.RuntimeConfig
 import cc.noharry.agent.session.CompletionCheckContext
 import cc.noharry.agent.session.CompletionDecision
 import cc.noharry.agent.session.SessionId
-import cc.noharry.agent.session.SubagentHost
-import cc.noharry.agent.session.SubagentInfo
-import cc.noharry.agent.session.SubagentSpawnOutcome
-import cc.noharry.agent.session.SubagentWaitOutcome
+import cc.noharry.agent.session.SessionOptions
 import cc.noharry.agent.session.ToolOutcomeEvent
-import cc.noharry.agent.session.TurnExecutionBinding
 import cc.noharry.agent.session.TurnId
+import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
 import cc.noharry.agent.spi.ToolCallContext
 import cc.noharry.agent.spi.ToolInitializeContext
 import cc.noharry.agent.spi.ToolProviderStatus
+import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.model.ModelEvent
+import cc.noharry.agent.spi.model.ModelRequest
+import cc.noharry.agent.store.MemorySessionStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -118,51 +126,53 @@ class Wave6AKitTest {
     }
 
     @Test
-    fun subagentToolProviderSpawnsAndAwaitsViaSubagentHost() = runTest {
-        val boundTuples = mutableListOf<List<String>>()
-        val provider = SubagentToolProvider(fakeSubagentHost(), childBindingFactory = { p, pt, c, ct -> boundTuples += listOf(p.value, pt?.value.orEmpty(), c.value, ct.value); null })
-        assertEquals(ToolProviderStatus.CONNECTED, provider.initialize(ToolInitializeContext("s1", "r1", "req1")).status)
-        assertEquals(
-            listOf("spawn_subagent", "await_subagent", "steer_subagent", "close_subagent", "list_subagents"),
-            provider.listTools().map { it.name },
+    fun subagentToolProviderSpawnsAndAwaitsViaChildExecutionService() = runTest {
+        val childStarted = CompletableDeferred<Unit>()
+        val releaseChild = CompletableDeferred<Unit>()
+        val runtime = DefaultAgentRuntime(
+            MemorySessionStore(),
+            RuntimeConfig(modelClient = gatedSubagentModel(childStarted, releaseChild), defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL, dispatcher = Dispatchers.Default),
         )
-        val ctx = ToolCallContext("s-parent", "r1", "t-parent-9", operationId = "op-spawn", origin = null, turnId = TurnId("t-parent-9"))
+        val exec = ChildExecutionService(runtime, backgroundScope, ExecutionConfig(maxDepth = 1))
+        val boundTuples = mutableListOf<List<String>>()
+        val provider = SubagentToolProvider(
+            runtime, exec,
+            bindingFactory = ChildExecutionBindingFactory { req ->
+                boundTuples += listOf(req.assignment.parentSessionId, req.parentTurnId?.value.orEmpty(), req.assignment.childSessionId); null
+            },
+        )
+        val parent = runtime.createSession(SessionOptions(sessionId = SessionId("s-parent")))
+        assertEquals(ToolProviderStatus.CONNECTED, provider.initialize(ToolInitializeContext("s1", "r1", "req1")).status)
+        assertEquals(listOf("spawn_subagent", "await_subagent", "steer_subagent", "close_subagent", "list_subagents"), provider.listTools().map { it.name })
+        val ctx = ToolCallContext(parent.id.value, "r1", "t-parent-9", operationId = "op-spawn", origin = null, turnId = TurnId("t-parent-9"))
         val spawned = provider.callTool("spawn_subagent", """{"prompt":"check tests","label":"qa","preset":"verifier"}""", ctx)
-        assertTrue(spawned.success)
+        assertTrue(spawned.success, spawned.resultJson)
         val spawnObj = Json.parseToJsonElement(spawned.resultJson).jsonObject
         val childId = spawnObj["child_session_id"]!!.jsonPrimitive.content
-        assertEquals("s-parent:sub-1", childId)
+        assertTrue(childId.isNotBlank() && childId != parent.id.value)
         assertEquals("VERIFIER", spawnObj["preset"]?.jsonPrimitive?.content)
-        assertEquals(listOf(listOf("s-parent", "t-parent-9", "s-parent:sub-1", "t-1-child")), boundTuples)
+        childStarted.await()
+        assertEquals(listOf(listOf("s-parent", "t-parent-9", childId)), boundTuples)
+        assertTrue(provider.callTool("steer_subagent", """{"child_session_id":"$childId","message":"focus"}""", ctx).success)
+        releaseChild.complete(Unit)
 
         val awaited = provider.callTool("await_subagent", """{"child_session_id":"$childId"}""", ctx)
-        assertTrue(awaited.success)
-        assertEquals("worker-output", Json.parseToJsonElement(awaited.resultJson).jsonObject["output"]?.jsonPrimitive?.content)
-        assertTrue(provider.callTool("steer_subagent", """{"child_session_id":"$childId","message":"focus"}""", ctx).success)
+        assertTrue(awaited.success && Json.parseToJsonElement(awaited.resultJson).jsonObject["output"]?.jsonPrimitive?.content.orEmpty().isNotBlank())
         assertTrue(provider.callTool("list_subagents", "{}", ctx).resultJson.contains(childId))
         assertTrue(provider.callTool("close_subagent", """{"child_session_id":"$childId","reason":"done"}""", ctx).success)
-
-        val deepCtx = ToolCallContext("s-parent:sub-1", "r2", "t-2", operationId = "op-deep", origin = null, turnId = TurnId("t-2"))
+        val deepCtx = ToolCallContext(childId, "r2", "t-2", operationId = "op-deep", origin = null, turnId = TurnId("t-2"))
         val blocked = provider.callTool("spawn_subagent", """{"prompt":"nested"}""", deepCtx)
-        assertTrue(!blocked.success && blocked.resultJson.contains("MAX_SUBAGENT_DEPTH_EXCEEDED"))
+        assertTrue(!blocked.success && blocked.resultJson.contains("MAX_SUBAGENT_DEPTH_EXCEEDED"), blocked.resultJson)
+        exec.shutdown(); runtime.shutdown()
     }
 
-    private fun fakeSubagentHost(): SubagentHost = object : SubagentHost {
-        override suspend fun spawnSubagent(
-            parentSessionId: SessionId, callId: String, prompt: String, label: String?, options: TurnOptions,
-            binding: TurnExecutionBinding?, parentTurnId: TurnId?,
-            bindingFactory: (suspend (SessionId, TurnId?, SessionId, TurnId) -> TurnExecutionBinding?)?,
-        ): SubagentSpawnOutcome {
-            val child = SessionId("${parentSessionId.value}:sub-1")
-            bindingFactory?.invoke(parentSessionId, parentTurnId, child, TurnId("t-1-child"))
-            return SubagentSpawnOutcome(child, "sub-1")
+    private fun gatedSubagentModel(started: CompletableDeferred<Unit>, release: CompletableDeferred<Unit>): ModelClient = object : ModelClient {
+        override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
+        override fun complete(request: ModelRequest): Flow<ModelEvent> = flow {
+            val content = request.messages.lastOrNull()?.content.orEmpty()
+            if (content == "check tests") { started.complete(Unit); release.await(); emit(ModelEvent.TextDelta("worker-output")) }
+            else emit(ModelEvent.TextDelta("steered:$content"))
+            emit(ModelEvent.Completed)
         }
-        override suspend fun awaitSubagent(parentSessionId: SessionId, childSessionId: SessionId) =
-            SubagentWaitOutcome(childSessionId, "sub-1", TurnStatus.COMPLETED, "worker-output")
-        override suspend fun steerSubagent(parentSessionId: SessionId, childSessionId: SessionId, message: String) = SteerResult.ACCEPTED
-        override suspend fun closeSubagent(parentSessionId: SessionId, childSessionId: SessionId, reason: String) = true
-        override suspend fun listSubagents(parentSessionId: SessionId) = listOf(
-            SubagentInfo(SessionId("${parentSessionId.value}:sub-1"), parentSessionId, "sub-1", "qa", active = false, status = TurnStatus.COMPLETED),
-        )
     }
 }

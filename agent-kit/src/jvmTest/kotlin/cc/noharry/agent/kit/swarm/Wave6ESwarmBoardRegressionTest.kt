@@ -5,6 +5,7 @@ package cc.noharry.agent.kit.swarm
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.TurnInput
 import cc.noharry.agent.kit.board.*
+import cc.noharry.agent.kit.execution.ChildExecutionService
 import cc.noharry.agent.kit.subagent.*
 import cc.noharry.agent.runtime.DefaultAgentRuntime
 import cc.noharry.agent.runtime.RuntimeConfig
@@ -45,7 +46,7 @@ class Wave6ESwarmBoardRegressionTest {
         env.treeRoots[treeB] = rootB.id
         val mA = env.coord.addMember(env.treeId, env.root.id, SwarmMemberSpec("alice", AgentPreset.WORKER, "tree-a-brief"))
         val mB = env.coord.addMember(treeB, rootB.id, SwarmMemberSpec("alice", AgentPreset.WORKER, "tree-b-brief"))
-        assertEquals(mA.memberId, mB.memberId)
+        assertEquals(mA.name, mB.name); assertNotEquals(mA.sessionId, mB.sessionId)
         startedB.await(); assertTrue(env.coord.closeMember(env.treeId, "alice", "done-a"))
         assertEquals(BoardMemberState.CLOSED, env.coord.status(env.treeId).members.first().state)
         assertFalse(env.coord.status(treeB).members.first().state == BoardMemberState.CLOSED)
@@ -82,7 +83,8 @@ class Wave6ESwarmBoardRegressionTest {
         val store2 = FlogSessionStore(dir.absolutePath)
         val rt2 = DefaultAgentRuntime(store2, RuntimeConfig(modelClient = model { listOf(ModelEvent.TextDelta("woke"), ModelEvent.Completed) }, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
         val board2 = BoardService(store2, BoardService.contributionSubmitter { _, c -> rt2.contributeExtension(env1.root.id, c) })
-        val coord2 = SwarmCoordinator(rt2, rt2, store2, board2, scope, config = SwarmConfig(hostProfileCeiling = AgentHostProfileCeiling(deniedTools = setOf("write_file"))), wakeBindingFactory = { ctx -> wakePolicies += ctx.policy; TurnExecutionBinding() })
+        val exec2 = ChildExecutionService(rt2, scope)
+        val coord2 = SwarmCoordinator(rt2, exec2, board2, scope, config = SwarmConfig(hostProfileCeiling = AgentHostProfileCeiling(deniedTools = setOf("write_file"))), wakeBindingFactory = { ctx -> wakePolicies += ctx.policy; TurnExecutionBinding() })
         coord2.postMessage(env1.treeId, env1.root.id, "@w-policy wake after restart")
         awaitCondition(4_000L) { wakePolicies.isNotEmpty() && coord2.status(env1.treeId).parkedCount == 1 }
         val wokePolicy = wakePolicies.single()
@@ -98,7 +100,7 @@ class Wave6ESwarmBoardRegressionTest {
         val env = openEnv(dir, scope) { req ->
             val user = req.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
             if ("mid-turn-ping" in user) { received += user; return@openEnv listOf(ModelEvent.TextDelta("got"), ModelEvent.Completed) }
-            if ("worker-wait" in user && toolsInTurn(req) == 0) { s1.complete(Unit); release.await(); return@openEnv listOf(ModelEvent.ToolCall("w1", "swarm_wait", """{"mentions_only":true}"""), ModelEvent.Completed) }
+            if ("worker-wait" in user && toolsInTurn(req) == 0) { s1.complete(Unit); release.await(); return@openEnv listOf(ModelEvent.ToolCall("w1", "report_and_park", """{"report":"w1-ready","mentions_only":true}"""), ModelEvent.Completed) }
             if ("worker-plain" in user) { s2.complete(Unit); release.await() }
             listOf(ModelEvent.TextDelta("done"), ModelEvent.Completed)
         }
@@ -147,19 +149,17 @@ class Wave6ESwarmBoardRegressionTest {
             env1.board.reserveWake(env1.treeId, wakeOk, recOk.memberId, recOk.generation, 0L, head.headSeq, listOf(head.messages.last().seq), head.headSeq)
             val head2 = env1.board.snapshot(env1.treeId)
             env1.board.reserveWake(env1.treeId, wakeFail, recFail.memberId, recFail.generation, 0L, head.headSeq, listOf(head.messages.last().seq), head2.headSeq)
-            val fake = listOf(StoredEvent(StreamId("session:x"), 1L, 1L, TurnId("other"), null, "v2.text", 1L, """{"note":"${SwarmCoordinator.deterministicWakeTurnId(wakeOk)}"}"""))
-            assertEquals(PersistedTurnOutcome.NOT_STARTED, SwarmRecovery.inspectPersistedTurn(fake, SwarmCoordinator.deterministicWakeTurnId(wakeOk)))
             env1.rt.openSession(SessionId(recOk.sessionId)).startTurn(TurnInput.text("pre"), binding = TurnExecutionBinding(requestId = wakeOk)).await()
-            val failTurnId = SwarmCoordinator.deterministicWakeTurnId(wakeFail)
-            val lease = env1.store.acquire(env1.treeId) as AcquireResult.Acquired
-            env1.store.commit(env1.treeId, SessionChange(OperationId("seed-fail"), "seed-fail", WriteAuthority.TreeOwner(env1.treeId, lease.lease.epoch), DurabilityMode.BARRIER_SYNC, events = listOf(PendingEvent(StreamId.forSession(SessionId(recFail.sessionId)), "v2.turn.finished", """{"turnId":"$failTurnId","status":"FAILED"}""", TurnId(failTurnId), null, 10L))))
-            lease.lease.release(); env1.rt.shutdown(); env1.store.close()
+            val failModel = model { throw IllegalStateException("simulated-wake-failure") }
+            env1.rt.openSession(SessionId(recFail.sessionId)).startTurn(TurnInput.text("pre-fail"), binding = TurnExecutionBinding(modelClient = failModel, requestId = wakeFail)).await()
+            env1.rt.shutdown(); env1.store.close()
 
             val postRecoveryWakes = AtomicInteger(0)
             val store2 = FlogSessionStore(dir.absolutePath)
             val rt2 = DefaultAgentRuntime(store2, RuntimeConfig(modelClient = model { req -> if ("after-recovery" in req.messages.last().content) postRecoveryWakes.incrementAndGet(); listOf(ModelEvent.TextDelta("ok"), ModelEvent.Completed) }, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
             val board2 = BoardService(store2, BoardService.contributionSubmitter { _, c -> rt2.contributeExtension(env1.root.id, c) })
-            val coord2 = SwarmCoordinator(rt2, rt2, store2, board2, scope)
+            val exec2 = ChildExecutionService(rt2, scope)
+            val coord2 = SwarmCoordinator(rt2, exec2, board2, scope)
             coord2.recoverTree(env1.treeId)
             assertEquals(BoardMemberState.PARKED, board2.snapshot(env1.treeId).memberByName("w-ok")!!.state)
             assertEquals(BoardMemberState.FAILED, board2.snapshot(env1.treeId).memberByName("w-fail")!!.state)
@@ -208,7 +208,8 @@ class Wave6ESwarmBoardRegressionTest {
         val aRes = aDeferred.await() as BoardMutationResult.Applied
         assertEquals(1L, aRes.assignedSeq); assertEquals(2L, bRes.assignedSeq); assertEquals(2L, aRes.headSeq)
         val rt = DefaultAgentRuntime(store, RuntimeConfig(modelClient = model { emptyList() }, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
-        val coord = SwarmCoordinator(rt, rt, store, board, scope); val tools = SwarmToolProvider(coord, store)
+        val exec = ChildExecutionService(rt, scope)
+        val coord = SwarmCoordinator(rt, exec, board, scope); val tools = SwarmToolProvider(rt, coord)
         val toolRes = tools.callTool("post_message", """{"text":"post-c"}""", ToolCallContext("root-seq", "c1", "r1"))
         assertEquals(3L, ((Json.parseToJsonElement(toolRes.resultJson) as JsonObject)["seq"] as JsonPrimitive).long)
         coord.shutdown(); rt.shutdown(); scope.cancel(); lease.lease.release(); store.close()
@@ -240,7 +241,7 @@ class Wave6ESwarmBoardRegressionTest {
             awaitCondition(4_000L) { runs1.get() == 1 && env.coord.status(env.treeId).members.first { it.name == "w-resume" }.state == BoardMemberState.PARKED }
             val add2 = scope.launch { env.coord.addMember(env.treeId, env.root.id, SwarmMemberSpec("w-disk", AgentPreset.WORKER, "disk-brief")) }
             entered2.await(); env.coord.suspendAll(); release2.complete(Unit); add2.join()
-            val legChild = env.rt.createChildSession(env.root.id, "w-legacy", SessionOptions(title = "w-legacy"))
+            val legChild = env.rt.sessionTree.createChild(CreateChildRequest(OperationId("leg-child"), env.root.id, SessionOptions(title = "w-legacy"))).session
             env.board.registerMember(env.treeId, BoardMemberRecord("member:w-legacy:leg", "w-legacy", "WORKER", legChild.id.value, state = BoardMemberState.REGISTERED))
             env.board.postMessage(env.treeId, "coordinator", "@w-legacy wake-abandoned")
             env.rt.shutdown(); env.store.close()
@@ -251,7 +252,8 @@ class Wave6ESwarmBoardRegressionTest {
                 listOf(ModelEvent.TextDelta("ok"), ModelEvent.Completed)
             }, defaultApprovalPolicy = ApprovalPolicy.APPROVE_ALL))
             val board2 = BoardService(store2, BoardService.contributionSubmitter { _, c -> rt2.contributeExtension(env.root.id, c) })
-            val coord2 = SwarmCoordinator(rt2, rt2, store2, board2, scope)
+            val exec2 = ChildExecutionService(rt2, scope)
+            val coord2 = SwarmCoordinator(rt2, exec2, board2, scope)
             coord2.recoverTree(env.treeId)
             awaitCondition(5_000L) { runs2.get() == 1 && legacyWakes.get() == 1 && coord2.status(env.treeId).parkedCount == 3 }
             coord2.shutdown(); rt2.shutdown(); store2.close()
@@ -377,12 +379,13 @@ class Wave6ESwarmBoardRegressionTest {
         val root = rt.createSession(SessionOptions(title = "root")); val treeId = store.getSummary(root.id)!!.treeId
         val treeRoots = ConcurrentHashMap<TreeId, SessionId>().apply { put(treeId, root.id) }
         val board = BoardService(store, BoardService.contributionSubmitter { tid, c -> rt.contributeExtension(treeRoots[tid] ?: root.id, c) })
+        val exec = ChildExecutionService(rt, scope)
         lateinit var tools: SwarmToolProvider
         val coord = SwarmCoordinator(
-            rt, rt, store, board, scope, BoardStreamObserver(rt::observeStream), config,
+            rt, exec, board, scope, BoardStreamObserver(rt::observeStream), config,
             wakeBindingFactory = { ctx -> (bindingHook?.invoke(ctx) ?: TurnExecutionBinding()).copy(toolProviders = listOf(tools), providerTrustLevels = mapOf("swarm" to ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY)) },
         )
-        tools = SwarmToolProvider(coord, store, authorizationProvider = authProvider)
+        tools = SwarmToolProvider(rt, coord, authorizationProvider = authProvider)
         return Env(store, rt, root, treeId, board, coord, tools, treeRoots)
     }
 

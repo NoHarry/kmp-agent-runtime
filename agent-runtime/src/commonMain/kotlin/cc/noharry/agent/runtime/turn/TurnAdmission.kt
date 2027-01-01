@@ -23,7 +23,8 @@ import cc.noharry.agent.runtime.session.TreeCoordinator
 import cc.noharry.agent.runtime.session.TreePin
 import cc.noharry.agent.runtime.session.KernelEvent
 import cc.noharry.agent.runtime.session.RecordRedactor
-import cc.noharry.agent.runtime.subagent.SubagentCoordinator
+import cc.noharry.agent.runtime.session.computeLegacyRequiredCounts
+import cc.noharry.agent.runtime.session.forkBoundarySeq
 import kotlinx.coroutines.CoroutineScope
 
 /** Outcome of inspecting persisted session history before admitting a new turn. */
@@ -31,6 +32,7 @@ internal sealed interface PersistedAdmissionPlan {
     data class Admit(
         val turnId: TurnId,
         val spanId: String,
+        val requestId: String?,
         val idempotencyKey: String?,
         val inputDigest: String,
         val baseOpSeq: Long,
@@ -39,6 +41,7 @@ internal sealed interface PersistedAdmissionPlan {
     data class AlreadyCompleted(
         val turnId: TurnId,
         val finished: KernelEvent.TurnFinished,
+        val legacyRequiredCounts: Pair<Int, Int> = 0 to 0,
     ) : PersistedAdmissionPlan
 }
 
@@ -82,27 +85,33 @@ internal object TurnAdmission {
         binding: TurnExecutionBinding?,
         inputText: String,
         shown: String?,
-        inMemoryTurnIds: Set<TurnId>,
-        subagents: SubagentCoordinator?,
+        inMemoryTurns: List<ActiveTurn>,
     ): PersistedAdmissionPlan {
         val stored = coordinator.store.loadEvents(treeId, StreamId.forSession(sessionId))
         val headSeq = stored.lastOrNull()?.seq ?: 0L
-        val decoded = stored.map(SessionEventCodec::decode)
-        val priorTurnStarts = decoded.filterIsInstance<KernelEvent.TurnStarted>()
+        val pairs = stored.map { it to SessionEventCodec.decode(it) }
+        val decoded = pairs.map { it.second }
+        if (decoded.any { it is KernelEvent.SessionClosed }) {
+            throw IllegalStateException("Session '${sessionId.value}' is closed and cannot accept new turns.")
+        }
+        val forkBoundary = forkBoundarySeq(pairs)
+        val allTurnStarts = decoded.filterIsInstance<KernelEvent.TurnStarted>()
+        val nativeTurnStarts = pairs.filter { (st, _) -> st.seq > forkBoundary }.mapNotNull { it.second as? KernelEvent.TurnStarted }
+        val reqId = binding?.requestId?.takeIf(String::isNotBlank)
         val idempotencyKey = idempotencyKeyOf(options, binding)
-        val turnId = resolveTurnId(options, binding, computePriorTurnCount(priorTurnStarts, inMemoryTurnIds))
+        val turnId = resolveAndValidateTurnId(options, reqId, allTurnStarts, nativeTurnStarts, inMemoryTurns)
         val redactedInput = coordinator.redactor.redactModelPayload(inputText)
         val redactedShown = shown?.let(coordinator.redactor::redactModelPayload)
         checkExistingIdempotentTurn(
             coordinator, pin, treeId, sessionId, turnId, redactedInput, redactedShown,
-            priorTurnStarts, decoded, inMemoryTurnIds, subagents,
+            nativeTurnStarts, decoded, inMemoryTurns.mapTo(hashSetOf()) { it.turnId },
         )?.let { return it }
         val attempts = decoded.count {
             (it is KernelEvent.TurnStarted && it.turnId == turnId) ||
                 (it is KernelEvent.TurnRepaired && it.turnId == turnId)
         } + 1
         return PersistedAdmissionPlan.Admit(
-            turnId, "span-${turnId.value}-a$attempts", idempotencyKey,
+            turnId, "span-${turnId.value}-a$attempts", reqId, idempotencyKey,
             stableTurnStartDigest(sessionId, turnId, redactedInput, redactedShown), headSeq,
         )
     }
@@ -118,16 +127,15 @@ internal object TurnAdmission {
         priorTurnStarts: List<KernelEvent.TurnStarted>,
         decoded: List<KernelEvent>,
         inMemoryTurnIds: Set<TurnId>,
-        subagents: SubagentCoordinator?,
     ): PersistedAdmissionPlan.AlreadyCompleted? {
         val matchingStart = priorTurnStarts.firstOrNull { it.turnId == turnId } ?: return null
         if (matchingStart.inputText != redactedInput || matchingStart.shown != redactedShown) {
             throw IllegalStateException("Idempotency conflict: turn '${turnId.value}' already committed with different input.")
         }
         val finished = decoded.filterIsInstance<KernelEvent.TurnFinished>().lastOrNull { it.turnId == turnId }
-        if (finished != null) return PersistedAdmissionPlan.AlreadyCompleted(turnId, finished)
+        if (finished != null) return PersistedAdmissionPlan.AlreadyCompleted(turnId, finished, computeLegacyRequiredCounts(turnId, decoded))
         return if (turnId !in inMemoryTurnIds) {
-            repairCrashedIdempotentTurn(coordinator, pin, treeId, sessionId, turnId, subagents)
+            repairCrashedIdempotentTurn(coordinator, pin, treeId, sessionId, turnId)
         } else {
             null
         }
@@ -139,11 +147,10 @@ internal object TurnAdmission {
         treeId: TreeId,
         sessionId: SessionId,
         turnId: TurnId,
-        subagents: SubagentCoordinator?,
     ): PersistedAdmissionPlan.AlreadyCompleted {
-        TurnRepair.repairIfNeeded(treeId, sessionId, pin, coordinator, subagents)
-        val repaired = coordinator.store.loadEvents(treeId, StreamId.forSession(sessionId))
-            .map(SessionEventCodec::decode)
+        TurnRepair.repairIfNeeded(treeId, sessionId, pin, coordinator)
+        val allDecoded = coordinator.store.loadEvents(treeId, StreamId.forSession(sessionId)).map(SessionEventCodec::decode)
+        val repaired = allDecoded
             .filterIsInstance<KernelEvent.TurnFinished>()
             .lastOrNull { it.turnId == turnId }
             ?: KernelEvent.TurnFinished(
@@ -151,7 +158,7 @@ internal object TurnAdmission {
                 finalResponse = "", errorCode = TurnRepair.REASON_PROCESS_ENDED,
                 errorMessage = "Turn interrupted by process termination.", recoverable = true,
             )
-        return PersistedAdmissionPlan.AlreadyCompleted(turnId, repaired)
+        return PersistedAdmissionPlan.AlreadyCompleted(turnId, repaired, computeLegacyRequiredCounts(turnId, allDecoded))
     }
 
     fun resolveEffectiveDeadline(
@@ -176,6 +183,7 @@ internal object TurnAdmission {
         projected: ProjectedSession,
         finished: KernelEvent.TurnFinished,
         redactor: RecordRedactor,
+        legacyRequiredCounts: Pair<Int, Int> = 0 to 0,
     ): DefaultTurnHandle {
         val handle = DefaultTurnHandle(
             id = turnId,
@@ -187,11 +195,14 @@ internal object TurnAdmission {
             TurnError(code, redactor.redactHostView(finished.errorMessage ?: code), finished.recoverable)
         }
         val summary = finished.outcome?.let { out ->
+            val total = finished.requiredTotal ?: maxOf(legacyRequiredCounts.first, finished.unresolvedCodes.size)
+            val succeeded = (finished.requiredSucceeded ?: legacyRequiredCounts.second).coerceAtMost(total)
+            val unresolved = maxOf(total - succeeded, finished.unresolvedCodes.size)
             RuntimeCompletionSummary(
                 outcome = out,
-                requiredTotal = 0,
-                requiredSucceeded = 0,
-                requiredUnresolved = finished.unresolvedCodes.size,
+                requiredTotal = total,
+                requiredSucceeded = succeeded,
+                requiredUnresolved = unresolved,
                 unresolvedCodes = finished.unresolvedCodes,
             )
         }
@@ -251,17 +262,62 @@ internal object TurnAdmission {
         return digits.toIntOrNull()
     }
 
+    private fun resolveAndValidateTurnId(
+        options: TurnOptions,
+        reqId: String?,
+        allTurnStarts: List<KernelEvent.TurnStarted>,
+        nativeTurnStarts: List<KernelEvent.TurnStarted>,
+        inMemoryTurns: List<ActiveTurn>,
+    ): TurnId {
+        val explicitTurnId = options.turnId?.takeIf(String::isNotBlank)?.let(::TurnId)
+        resolveInMemoryTurnId(explicitTurnId, reqId, inMemoryTurns)?.let { return it }
+        val byRequest = reqId?.let { r -> nativeTurnStarts.firstOrNull { it.requestId == r } }
+        val byNativeTurn = explicitTurnId?.let { t -> nativeTurnStarts.firstOrNull { it.turnId == t } }
+        if (byRequest != null && explicitTurnId != null && byRequest.turnId != explicitTurnId) {
+            throw IllegalStateException("Idempotency conflict: requestId '$reqId' is bound to turn '${byRequest.turnId.value}', not '${explicitTurnId.value}'.")
+        }
+        if (byNativeTurn != null && byNativeTurn.requestId != reqId) {
+            throw IllegalStateException("Idempotency conflict: turnId '${explicitTurnId.value}' request binding mismatch.")
+        }
+        if (explicitTurnId != null && byNativeTurn == null && allTurnStarts.any { it.turnId == explicitTurnId }) {
+            throw IllegalStateException("Idempotency conflict: explicit turnId '${explicitTurnId.value}' collides with inherited fork history.")
+        }
+        if (byRequest != null) return byRequest.turnId
+        if (explicitTurnId != null) return explicitTurnId
+        val occupied = (allTurnStarts.map { it.turnId } + inMemoryTurns.map { it.turnId }).toHashSet()
+        if (reqId != null) {
+            val legacy = legacyRequestTurnId(reqId)
+            val nativeLegacy = nativeTurnStarts.firstOrNull { it.turnId == legacy }
+            if (nativeLegacy != null) {
+                if (nativeLegacy.requestId != null && nativeLegacy.requestId != reqId) {
+                    throw IllegalStateException("Idempotency conflict: turnId '${legacy.value}' already belongs to requestId '${nativeLegacy.requestId}'.")
+                }
+                return legacy
+            }
+            if (legacy !in occupied) return legacy
+        }
+        return allocateFreshTurnId(computePriorTurnCount(allTurnStarts, inMemoryTurns.mapTo(hashSetOf()) { it.turnId }) + 1)
+    }
+
+    private fun resolveInMemoryTurnId(
+        explicitTurnId: TurnId?,
+        reqId: String?,
+        inMemoryTurns: List<ActiveTurn>,
+    ): TurnId? {
+        val byReq = reqId?.let { r -> inMemoryTurns.firstOrNull { it.requestId == r } }
+        val byTurn = explicitTurnId?.let { t -> inMemoryTurns.firstOrNull { it.turnId == t } }
+        if (byReq != null && explicitTurnId != null && byReq.turnId != explicitTurnId) {
+            throw IllegalStateException("Idempotency conflict: requestId '$reqId' is active on turn '${byReq.turnId.value}', not '${explicitTurnId.value}'.")
+        }
+        if (byTurn != null && byTurn.requestId != reqId) {
+            throw IllegalStateException("Idempotency conflict: turnId '${explicitTurnId.value}' is active under request '${byTurn.requestId}', not '$reqId'.")
+        }
+        return byReq?.turnId ?: byTurn?.turnId
+    }
+
     internal fun allocateFreshTurnId(ordinal: Int = 1): TurnId = TurnId("t-$ordinal-${randomHex8()}")
 
-    private fun resolveTurnId(
-        options: TurnOptions,
-        binding: TurnExecutionBinding?,
-        priorCount: Int,
-    ): TurnId {
-        options.turnId?.takeIf(String::isNotBlank)?.let { return TurnId(it) }
-        binding?.requestId?.takeIf(String::isNotBlank)?.let { return TurnId("req-${stableHex12(it)}") }
-        return allocateFreshTurnId(priorCount + 1)
-    }
+    internal fun legacyRequestTurnId(requestId: String): TurnId = TurnId("req-${stableHex12(requestId)}")
 
     private fun stableHex12(raw: String): String {
         var h = 0xcbf29ce484222325uL

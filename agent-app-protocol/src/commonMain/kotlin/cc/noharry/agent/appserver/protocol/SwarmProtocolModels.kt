@@ -129,7 +129,9 @@ data class SwarmPostParams(
     init {
         require(sessionId.isNotBlank()) { "sessionId must not be blank." }
         require(body.isNotBlank()) { "body must not be blank." }
-        require(directedTo == null || directedTo.isNotBlank()) { "directedTo must not be blank." }
+        require(directedTo == null || directedTo.trim().removePrefix("@").trim().isNotEmpty()) {
+            "directedTo must identify a non-blank recipient."
+        }
     }
 }
 
@@ -183,4 +185,203 @@ data class SwarmRosterChangedNotification(
     val headSeq: Long,
     val member: SwarmMemberDto,
     val reason: String = "updated",
+)
+
+/** Optional explicit member specification supplied to structured `swarm/launch`. */
+@ExperimentalAppServerApi
+@Serializable
+data class SwarmLaunchMemberSpecDto(
+    val name: String,
+    val preset: String = "WORKER",
+    val brief: String,
+    val displayName: String? = null,
+    val workspaceId: String? = null,
+    val modelAlias: String? = null,
+) {
+    init {
+        require(name.isNotBlank()) { "name must not be blank." }
+        require(preset.isNotBlank()) { "preset must not be blank." }
+        require(brief.isNotBlank()) { "brief must not be blank." }
+    }
+}
+
+/** Structured RPC request to start a Swarm-coordinated turn without natural-language prompt wrappers. */
+@ExperimentalAppServerApi
+@Serializable
+data class SwarmLaunchParams(
+    val sessionId: String,
+    val task: String,
+    val members: List<SwarmLaunchMemberSpecDto> = emptyList(),
+    val requestId: String? = null,
+    val approvalMode: ApprovalMode? = null,
+    val maxRounds: Int? = null,
+    val deadlineMillis: Long? = null,
+    val interactive: Boolean? = null,
+    val maxToolCallsPerTurn: Int? = null,
+    val reasoningEffort: String? = null,
+) {
+    init {
+        require(sessionId.isNotBlank()) { "sessionId must not be blank." }
+        require(task.isNotBlank()) { "task must not be blank." }
+        require(requestId == null || requestId.isNotBlank()) { "requestId must not be blank." }
+        require(maxToolCallsPerTurn == null || maxToolCallsPerTurn >= 1) { "maxToolCallsPerTurn must be >= 1." }
+    }
+}
+
+@ExperimentalAppServerApi
+@Serializable
+data class SwarmLaunchResult(
+    val sessionId: String,
+    val treeId: String,
+    val turnId: String,
+    val configRevision: Long = 0L,
+    val launchedMemberIds: List<String> = emptyList(),
+)
+
+/** Execution mode of one Ring-2 multi-agent assignment. */
+@ExperimentalAppServerApi
+@Serializable
+enum class AssignmentModeDto { ONE_SHOT, PERSISTENT }
+
+/** Durable lifecycle state of one Ring-2 multi-agent assignment. */
+@ExperimentalAppServerApi
+@Serializable
+enum class AssignmentStateDto { CREATED, RUNNING, SETTLED, CONSUMED, CANCELLED }
+
+/** Honest delivery outcome classification for one assignment attempt. */
+@ExperimentalAppServerApi
+@Serializable
+enum class AssignmentResultStatusDto { SUCCEEDED, MISSING_RESULT, BLOCKED, FAILED, INTERRUPTED, CANCELLED }
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentResultDto(
+    val assignmentId: String,
+    val attemptId: String,
+    val childSessionId: String,
+    val turnId: String? = null,
+    val status: AssignmentResultStatusDto,
+    val summary: String = "",
+    val finalResponse: String = "",
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val usage: UsageDto? = null,
+    val boardMessageSeq: Long? = null,
+    val missingResultReason: String? = null,
+    val settledAtEpochMillis: Long = 0L,
+)
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentDto(
+    val assignmentId: String,
+    val treeId: String,
+    val parentSessionId: String,
+    val childSessionId: String,
+    val mode: AssignmentModeDto,
+    val handle: String,
+    val displayName: String,
+    val preset: String,
+    val label: String? = null,
+    val workspaceId: String? = null,
+    val brief: String = "",
+    val state: AssignmentStateDto = AssignmentStateDto.CREATED,
+    val activeAttemptId: String? = null,
+    val deliveryNamespace: String = "subagent",
+    val deliveryId: String? = null,
+    val latestResult: AssignmentResultDto? = null,
+    val unconsumedCount: Int = 0,
+    val cancelReason: String? = null,
+    val createdAtEpochMillis: Long = 0L,
+    val updatedAtEpochMillis: Long = 0L,
+)
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentListParams(
+    val sessionId: String,
+    val includeLegacy: Boolean = false,
+) {
+    init { require(sessionId.isNotBlank()) { "sessionId must not be blank." } }
+}
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentListResult(
+    val sessionId: String,
+    val treeId: String,
+    val assignments: List<AssignmentDto> = emptyList(),
+)
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentReadParams(
+    val sessionId: String,
+    val assignmentId: String,
+) {
+    init {
+        require(sessionId.isNotBlank()) { "sessionId must not be blank." }
+        require(assignmentId.isNotBlank()) { "assignmentId must not be blank." }
+    }
+}
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentReadResult(
+    val sessionId: String,
+    val treeId: String,
+    val assignment: AssignmentDto? = null,
+)
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentAwaitParams(
+    val sessionId: String,
+    val assignmentId: String,
+    val timeoutMillis: Long? = null,
+) {
+    init {
+        require(sessionId.isNotBlank()) { "sessionId must not be blank." }
+        require(assignmentId.isNotBlank()) { "assignmentId must not be blank." }
+        require(timeoutMillis == null || timeoutMillis > 0L) { "timeoutMillis must be positive." }
+    }
+}
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentAwaitResult(
+    val sessionId: String,
+    val assignmentId: String,
+    val result: AssignmentResultDto? = null,
+)
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentCancelParams(
+    val sessionId: String,
+    val assignmentId: String,
+    val reason: String? = null,
+) {
+    init {
+        require(sessionId.isNotBlank()) { "sessionId must not be blank." }
+        require(assignmentId.isNotBlank()) { "assignmentId must not be blank." }
+    }
+}
+
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentCancelResult(
+    val sessionId: String,
+    val assignmentId: String,
+    val cancelled: Boolean,
+)
+
+/** Lossless Channel A notification pushed whenever an assignment is created, settled, or cancelled. */
+@ExperimentalAppServerApi
+@Serializable
+data class AssignmentUpdatedNotification(
+    val sessionId: String,
+    val treeId: String,
+    val assignment: AssignmentDto,
+    val result: AssignmentResultDto? = null,
 )

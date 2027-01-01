@@ -1,30 +1,43 @@
+@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
+
 package cc.noharry.agent.kit.trajectory
 
+import cc.noharry.agent.NoticeKind
+import cc.noharry.agent.TurnStatus
 import cc.noharry.agent.Usage
+import cc.noharry.agent.kit.execution.AssignmentResultStatus
+import cc.noharry.agent.kit.execution.AssignmentState
+import cc.noharry.agent.kit.execution.ExecutionNamespaces
+import cc.noharry.agent.kit.execution.ExecutionProjection
+import cc.noharry.agent.kit.execution.readExecutionRecords
 import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.addUsage
-import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.bool
 import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.extractShellCommand
-import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.int
-import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.long
 import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.parseObject
-import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.parseUsage
 import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.str
 import cc.noharry.agent.kit.trajectory.TrajectoryParseHelpers.unionDuration
+import cc.noharry.agent.runtime.DefaultAgentRuntime
+import cc.noharry.agent.runtime.RuntimeConfig
+import cc.noharry.agent.session.ExecutionJournal
+import cc.noharry.agent.session.ExtensionRecord
+import cc.noharry.agent.session.JournalEntry
+import cc.noharry.agent.session.ScopedExtensions
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
+import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
+import cc.noharry.agent.spi.model.ModelClient
+import cc.noharry.agent.spi.model.ModelEvent
+import cc.noharry.agent.spi.model.ModelRequest
 import cc.noharry.agent.store.SessionStore
 import cc.noharry.agent.store.SessionSummaryRecord
 import cc.noharry.agent.store.StoredEvent
 import cc.noharry.agent.store.StreamId
 import cc.noharry.agent.store.TreeId
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
- * Pure-KMP V2 trajectory projector reading directly from [SessionStore.loadEvents] and [SessionStore.readEvent].
- * Eliminates direct SQLite `log.db` queries for trajectory UIs and benchmark forensics.
+ * Pure-KMP trajectory projector built over Ring-1's typed [ExecutionJournal] ([JournalEntry]).
+ * Eliminates raw kernel event string parsing and direct SQLite queries across trajectory UIs and benchmark forensics.
  */
 @ExperimentalAgentRuntimeApi
 class TrajectoryProjector(
@@ -38,9 +51,58 @@ class TrajectoryProjector(
         sessionId: SessionId,
         streamId: StreamId = StreamId.forSession(sessionId),
     ): TrajectorySessionView {
-        val events = store.loadEvents(treeId, streamId)
         val summary = store.getSummary(sessionId, includeDeleted = true)
-        return projectEvents(treeId, streamId, sessionId, events, summary)
+        validateSource(treeId, streamId, sessionId, summary)
+        val runtime = DefaultAgentRuntime(store, RuntimeConfig(modelClient = READ_ONLY_MODEL_CLIENT))
+        return try {
+            val extensions = runtime.scopedExtensions(setOf(ExecutionNamespaces.EXECUTION))
+            projectJournal(runtime.executionJournal, treeId, sessionId, summary, streamId, extensions)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    /** Projects directly from a live or host-provided Ring-1 [ExecutionJournal] without opening a [SessionStore]. */
+    suspend fun projectJournal(
+        journal: ExecutionJournal,
+        treeId: TreeId,
+        sessionId: SessionId,
+        summary: SessionSummaryRecord? = null,
+        streamId: StreamId = StreamId.forSession(sessionId),
+    ): TrajectorySessionView {
+        validateSource(treeId, streamId, sessionId, summary)
+        return projectEntries(treeId, streamId, sessionId, readAllJournalEntries(journal, sessionId), summary)
+    }
+
+    /** Includes direct child assignments when the host also supplies the execution extension reader. */
+    suspend fun projectJournal(
+        journal: ExecutionJournal, treeId: TreeId, sessionId: SessionId,
+        summary: SessionSummaryRecord? = null, streamId: StreamId = StreamId.forSession(sessionId),
+        extensions: ScopedExtensions,
+    ): TrajectorySessionView {
+        validateSource(treeId, streamId, sessionId, summary)
+        val entries = readAllJournalEntries(journal, sessionId)
+        return fold(treeId, streamId, sessionId, entries, summary, extensions.readExecutionRecords(treeId))
+    }
+
+    private fun validateSource(
+        treeId: TreeId,
+        streamId: StreamId,
+        sessionId: SessionId,
+        summary: SessionSummaryRecord?,
+    ) {
+        val canonicalStream = StreamId.forSession(sessionId)
+        require(streamId == canonicalStream) {
+            "TrajectoryProjector only supports canonical session stream '${canonicalStream.value}', got '${streamId.value}'."
+        }
+        if (summary != null) {
+            require(summary.sessionId == sessionId) {
+                "Summary sessionId '${summary.sessionId.value}' does not match requested session '${sessionId.value}'."
+            }
+            require(summary.treeId == treeId) {
+                "Session '${sessionId.value}' belongs to tree '${summary.treeId.value}', not '${treeId.value}'."
+            }
+        }
     }
 
     /** O(1) direct event lookup via [SessionStore.readEvent] for trajectory drill-down inspection. */
@@ -51,20 +113,29 @@ class TrajectoryProjector(
         seq: Long,
     ): StoredEvent? = store.readEvent(treeId, streamId, seq)
 
-    fun projectEvents(
+    fun projectEntries(
         treeId: TreeId,
         streamId: StreamId,
         sessionId: SessionId,
-        events: List<StoredEvent>,
+        entries: List<JournalEntry>,
         summary: SessionSummaryRecord? = null,
     ): TrajectorySessionView {
-        val sorted = events.sortedBy { it.seq }
+        validateSource(treeId, streamId, sessionId, summary)
+        return fold(treeId, streamId, sessionId, entries, summary, emptyList())
+    }
+
+    private fun fold(
+        treeId: TreeId, streamId: StreamId, sessionId: SessionId, entries: List<JournalEntry>,
+        summary: SessionSummaryRecord?, execution: List<ExtensionRecord>,
+    ): TrajectorySessionView {
+        val sorted = entries.sortedBy { it.seq }
         val state = SessionFoldState(title = summary?.title, workspaceId = summary?.workspaceId)
-        for (ev in sorted) {
-            state.headSeq = maxOf(state.headSeq, ev.seq)
-            state.updatedAt = maxOf(state.updatedAt ?: 0L, ev.recordedAtEpochMillis)
-            if (state.createdAt == null) state.createdAt = ev.recordedAtEpochMillis
-            applyEvent(state, ev)
+        val children = applyAssignments(state, treeId, sessionId, execution)
+        for (entry in sorted) {
+            state.headSeq = maxOf(state.headSeq, entry.seq)
+            state.updatedAt = maxOf(state.updatedAt ?: 0L, entry.recordedAtEpochMillis)
+            if (state.createdAt == null) state.createdAt = entry.recordedAtEpochMillis
+            if (entry !is JournalEntry.LegacySubagent || entry.childSessionId.value !in children) applyEntry(state, entry)
         }
         val turns = state.turns.values.map { it.toView() }
         val totalUsage = turns.fold(Usage()) { acc, t -> addUsage(acc, t.usage) }
@@ -93,65 +164,72 @@ class TrajectoryProjector(
         )
     }
 
-    private fun applyEvent(state: SessionFoldState, ev: StoredEvent) {
-        if (ev.type.startsWith(EXT_PREFIX)) {
-            val key = ev.type.removePrefix(EXT_PREFIX)
-            state.extensionCounts[key] = (state.extensionCounts[key] ?: 0) + 1
-            return
+    private suspend fun readAllJournalEntries(journal: ExecutionJournal, sessionId: SessionId): List<JournalEntry> {
+        val out = mutableListOf<JournalEntry>()
+        var after = 0L
+        while (true) {
+            val page = journal.read(sessionId, afterSeq = after, limit = 500)
+            out += page.entries
+            if (!page.hasMore || page.nextAfterSeq <= after) break
+            after = page.nextAfterSeq
         }
-        val obj = parseObject(ev.payloadJson) ?: return
-        when (ev.type) {
-            "v2.session.created" -> {
-                if (state.title == null) state.title = obj.str("title")
-                if (state.workspaceId == null) state.workspaceId = obj.str("workspaceId")
+        return out
+    }
+
+    private fun applyEntry(state: SessionFoldState, entry: JournalEntry) {
+        when (entry) {
+            is JournalEntry.Extension -> {
+                val key = if (entry.namespace.isNotBlank()) "${entry.namespace}.${entry.eventType}" else entry.eventType
+                state.extensionCounts[key] = (state.extensionCounts[key] ?: 0) + 1
             }
-            "v2.turn.started" -> applyTurnStarted(state, obj, ev)
-            "v2.compaction.checkpoint" -> applyCompactionCheckpoint(state, obj)
-            "v2.model.request" -> applyModelRequest(state, obj, ev)
-            "v2.assistant.message" -> turnFor(state, obj, ev)?.let { it.inToolBatch = false; it.assistantMessageCount += 1 }
-            "v2.tool.started" -> applyToolStarted(state, obj, ev)
-            "v2.tool.result" -> applyToolResult(state, obj, ev)
-            "v2.usage.recorded" -> applyUsage(state, obj, ev)
-            "v2.notice.recorded" -> applyNotice(state, obj, ev)
-            "v2.turn.finished" -> applyTurnFinished(state, obj, ev)
-            "v2.turn.repaired" -> applyTurnRepaired(state, obj, ev)
-            "v2.subagent.spawned" -> obj.str("childSessionId")?.let { state.subagentSpawnedIds += it }
-            "v2.subagent.settled" -> applySubagentSettled(state, obj)
+            is JournalEntry.SessionCreated -> {
+                if (state.title == null) state.title = entry.title
+                if (state.workspaceId == null) state.workspaceId = entry.workspaceId
+            }
+            is JournalEntry.TurnStarted -> applyTurnStarted(state, entry)
+            is JournalEntry.CompactionCheckpoint -> applyCompactionCheckpoint(state, entry)
+            is JournalEntry.ModelRequestRecorded -> applyModelRequest(state, entry)
+            is JournalEntry.AssistantMessage -> turnFor(state, entry).let { it.inToolBatch = false; it.assistantMessageCount += 1 }
+            is JournalEntry.ToolStarted -> applyToolStarted(state, entry)
+            is JournalEntry.ToolResult -> applyToolResult(state, entry)
+            is JournalEntry.UsageRecorded -> applyUsage(state, entry)
+            is JournalEntry.NoticeRecorded -> applyNotice(state, entry)
+            is JournalEntry.TurnFinished -> applyTurnFinished(state, entry)
+            is JournalEntry.TurnRepaired -> applyTurnRepaired(state, entry)
+            is JournalEntry.LegacySubagent -> applyLegacySubagent(state, entry)
+            else -> Unit
         }
     }
 
-    private fun applyTurnStarted(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turnId = obj.str("turnId") ?: ev.turnId?.value ?: return
-        val turn = state.getOrCreateTurn(turnId, ev.seq, ev.recordedAtEpochMillis)
-        turn.spanId = obj.str("spanId") ?: ev.spanId
-        turn.inputPreview = preview(obj.str("inputText").orEmpty())
+    private fun applyTurnStarted(state: SessionFoldState, entry: JournalEntry.TurnStarted) {
+        val turn = state.getOrCreateTurn(entry.turnId.value, entry.seq, entry.recordedAtEpochMillis)
+        turn.spanId = entry.spanId
+        turn.inputPreview = preview(entry.inputText)
     }
 
-    private fun applyCompactionCheckpoint(state: SessionFoldState, obj: JsonObject) {
+    private fun applyCompactionCheckpoint(state: SessionFoldState, entry: JournalEntry.CompactionCheckpoint) {
         state.compactionCheckpointCount += 1
-        val mode = obj.str("mode") ?: "COMPACTED"
-        state.compactionModes[mode] = (state.compactionModes[mode] ?: 0) + 1
-        state.compactionBeforeChars += (obj.int("beforeChars") ?: 0).coerceAtLeast(0)
-        state.compactionAfterChars += (obj.int("afterChars") ?: 0).coerceAtLeast(0)
-        parseUsage(obj["summarizerUsage"] as? JsonObject)?.let { u ->
+        state.compactionModes[entry.mode] = (state.compactionModes[entry.mode] ?: 0) + 1
+        state.compactionBeforeChars += entry.beforeChars.coerceAtLeast(0)
+        state.compactionAfterChars += entry.afterChars.coerceAtLeast(0)
+        entry.summarizerUsage?.let { u ->
             state.compactionSummarizerInputTokens += u.inputTokens
             state.compactionSummarizerOutputTokens += u.outputTokens
         }
     }
 
-    private fun applyModelRequest(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
+    private fun applyModelRequest(state: SessionFoldState, entry: JournalEntry.ModelRequestRecorded) {
+        val turn = turnFor(state, entry)
         turn.explicitModelRounds += 1
-        val roundNum = obj.int("round") ?: turn.explicitModelRounds
-        val modelId = obj.str("modelId")?.also { state.modelId = it }
-        val providerId = obj.str("providerId")?.also { state.modelProvider = it }
-        val headerDigest = obj.str("headerDigest")
-        val compacted = obj.bool("compacted") == true
-        if (compacted) { state.compactionCount += 1; turn.compactedRounds += roundNum }
+        val roundNum = entry.round
+        val modelId = entry.modelId?.also { state.modelId = it }
+        val providerId = entry.providerId?.also { state.modelProvider = it }
+        val headerDigest = entry.headerDigest
+        if (entry.compacted) { state.compactionCount += 1; turn.compactedRounds += roundNum }
         val prevDigest = state.lastHeaderDigest
-        val headerChanged = prevDigest != null && headerDigest != null && prevDigest != headerDigest && !compacted
+        val headerChanged = prevDigest != null && headerDigest != null && prevDigest != headerDigest && !entry.compacted
         val prefixStatus = when {
-            compacted -> "COMPACTION_RESET"
+            entry.compacted -> "COMPACTION_RESET"
             prevDigest == null && !state.seenAnyRound -> "FIRST"
             headerChanged -> "HEADER_CHANGED"
             else -> "APPEND_ONLY"
@@ -159,50 +237,48 @@ class TrajectoryProjector(
         if (headerDigest != null) state.lastHeaderDigest = headerDigest
         state.seenAnyRound = true
         val round = MutableRound(
-            turn.turnId, roundNum, ev.seq, modelId, providerId, headerDigest, ev.recordedAtEpochMillis,
-            prefixStatus, headerChanged, compacted, obj.int("beforeMessages"), obj.int("afterMessages"), obj.int("summaryChars"),
+            turn.turnId, roundNum, entry.seq, modelId, providerId, headerDigest, entry.recordedAtEpochMillis,
+            prefixStatus, headerChanged, entry.compacted, entry.beforeMessages, entry.afterMessages, entry.summaryChars,
         )
         turn.rounds += round
         turn.roundsByNum[roundNum] = round
     }
 
-    private fun applyToolStarted(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
-        val callId = obj.str("callId") ?: return
-        val rawName = obj.str("tool") ?: "unknown"
+    private fun applyToolStarted(state: SessionFoldState, entry: JournalEntry.ToolStarted) {
+        val turn = turnFor(state, entry)
+        val rawName = entry.tool.ifBlank { "unknown" }
         val shortName = rawName.substringAfterLast("__")
-        val argsRaw = obj.str("argumentsJson").orEmpty()
+        val argsRaw = entry.argumentsJson
         if (!turn.inToolBatch) { turn.toolBatchCount += 1; turn.inToolBatch = true }
         state.toolCounts[shortName] = (state.toolCounts[shortName] ?: 0) + 1
-        if ((obj.int("aliasRemapped") ?: 0) > 0) state.aliasRemappedCalls += 1
+        if (entry.aliasRemapped > 0) state.aliasRemappedCalls += 1
         if (shortName == "search_tools") state.searchToolsCalls += 1 else if (rawName.startsWith("mcp__")) state.businessToolCalls += 1
         if (shortName == "poll_process") state.pollCalls += 1
         if (shortName in FOLLOWUP_PROCESS_TOOLS) parseObject(argsRaw)?.str("session_id")?.let { state.followedUpSessions += it }
         val isPhantom = shortName in FILE_READ_TOOLS && PHANTOM_RE.containsMatchIn(argsRaw)
         if (isPhantom) {
             state.phantomPaths += 1
-            state.findings += TrajectoryForensicFinding("PHANTOM_PATH", ev.seq, "$shortName: ${argsRaw.take(100)}")
+            state.findings += TrajectoryForensicFinding("PHANTOM_PATH", entry.seq, "$shortName: ${argsRaw.take(100)}")
         }
         val isRedundantCd = shortName in SHELL_TOOL_NAMES && extractShellCommand(argsRaw)?.let { REDUNDANT_CD_RE.containsMatchIn(it) } == true
         if (isRedundantCd) state.redundantCd += 1
-        val tool = MutableToolCall(callId, rawName, obj.str("source") ?: "UNKNOWN", ev.seq, ev.recordedAtEpochMillis, preview(argsRaw), isPhantom, isRedundantCd)
+        val tool = MutableToolCall(entry.callId, rawName, entry.source.name, entry.seq, entry.recordedAtEpochMillis, preview(argsRaw), isPhantom, isRedundantCd)
         turn.tools.add(tool)
-        turn.openToolByCallId[callId] = tool
+        turn.openToolByCallId[entry.callId] = tool
     }
 
-    private fun applyToolResult(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
+    private fun applyToolResult(state: SessionFoldState, entry: JournalEntry.ToolResult) {
+        val turn = turnFor(state, entry)
         turn.inToolBatch = false
-        val callId = obj.str("callId") ?: return
-        val rawName = obj.str("tool") ?: "unknown"
+        val rawName = entry.tool.ifBlank { "unknown" }
         val shortName = rawName.substringAfterLast("__")
-        val output = obj.str("output").orEmpty()
-        val errorCode = obj.str("errorCode")
-        val tool = turn.openToolByCallId.remove(callId)
-            ?: MutableToolCall(callId, rawName, "UNKNOWN", ev.seq, ev.recordedAtEpochMillis, "").also(turn.tools::add)
-        tool.completedSeq = ev.seq; tool.completedAt = ev.recordedAtEpochMillis
-        tool.status = obj.str("status") ?: "COMPLETED"; tool.errorCode = errorCode; tool.outputPreview = preview(output)
-        if (ev.recordedAtEpochMillis >= tool.startedAt) state.toolIntervals += (tool.startedAt to ev.recordedAtEpochMillis)
+        val output = entry.output
+        val errorCode = entry.errorCode
+        val tool = turn.openToolByCallId.remove(entry.callId)
+            ?: MutableToolCall(entry.callId, rawName, "UNKNOWN", entry.seq, entry.recordedAtEpochMillis, "").also(turn.tools::add)
+        tool.completedSeq = entry.seq; tool.completedAt = entry.recordedAtEpochMillis
+        tool.status = entry.status.name; tool.errorCode = errorCode; tool.outputPreview = preview(output)
+        if (entry.recordedAtEpochMillis >= tool.startedAt) state.toolIntervals += (tool.startedAt to entry.recordedAtEpochMillis)
         if (errorCode != null) state.errorClasses[errorCode] = (state.errorClasses[errorCode] ?: 0) + 1
         val outputErrCode = parseObject(output)?.str("code")
         val isSchemaErr = errorCode in SCHEMA_ERROR_CODES || outputErrCode in SCHEMA_ERROR_CODES ||
@@ -212,7 +288,7 @@ class TrajectoryProjector(
             if (outputErrCode != null && outputErrCode != errorCode) {
                 state.errorClasses[outputErrCode] = (state.errorClasses[outputErrCode] ?: 0) + 1
             }
-            state.findings += TrajectoryForensicFinding("SCHEMA_ERROR", ev.seq, output.take(140))
+            state.findings += TrajectoryForensicFinding("SCHEMA_ERROR", entry.seq, output.take(140))
         }
         if (shortName in SHELL_TOOL_NAMES && (""""status":"running"""" in output || """"status": "running"""" in output)) {
             tool.earlyYield = true; state.earlyYields += 1
@@ -220,79 +296,103 @@ class TrajectoryProjector(
         }
     }
 
-    private fun applyUsage(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
-        val usage = parseUsage(obj["usage"] as? JsonObject) ?: return
-        if (obj.bool("isTerminal") == true) { turn.terminalUsage = usage; return }
+    private fun applyUsage(state: SessionFoldState, entry: JournalEntry.UsageRecorded) {
+        val turn = turnFor(state, entry)
+        val usage = entry.usage
+        if (entry.isTerminal) { turn.terminalUsage = usage; return }
         turn.nonTerminalUsageCount += 1
         turn.accumulatedUsage = addUsage(turn.accumulatedUsage, usage)
-        val roundNum = obj.int("round") ?: turn.nonTerminalUsageCount
+        val roundNum = entry.round ?: turn.nonTerminalUsageCount
         val round = turn.roundsByNum[roundNum] ?: MutableRound(
-            turn.turnId, roundNum, ev.seq, obj.str("modelId"), state.modelProvider, null, ev.recordedAtEpochMillis,
+            turn.turnId, roundNum, entry.seq, entry.modelId, state.modelProvider, null, entry.recordedAtEpochMillis,
             if (!state.seenAnyRound) "FIRST" else "APPEND_ONLY", false, false, null, null, null,
         ).also { state.seenAnyRound = true; turn.rounds += it; turn.roundsByNum[roundNum] = it }
-        round.completedAt = ev.recordedAtEpochMillis
-        round.durationMillis = obj.long("durationMillis") ?: (ev.recordedAtEpochMillis - round.startedAt).coerceAtLeast(0L)
-        round.firstEventMillis = obj.long("firstEventMillis")
-        round.usage = usage; round.status = obj.str("status") ?: "COMPLETED"
-        obj.str("modelId")?.let { round.modelId = it; state.modelId = it }
+        round.completedAt = entry.recordedAtEpochMillis
+        round.durationMillis = entry.durationMillis ?: (entry.recordedAtEpochMillis - round.startedAt).coerceAtLeast(0L)
+        round.firstEventMillis = entry.firstEventMillis
+        round.usage = usage; round.status = entry.status ?: "COMPLETED"
+        entry.modelId?.let { round.modelId = it; state.modelId = it }
         if (round.prefixStatus == "APPEND_ONLY" && usage.inputTokens > 0) {
             round.prefixStatus = if (usage.cacheReadTokens > 0) "HIT" else "MISS"
         }
     }
 
-    private fun applyNotice(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
+    private fun applyNotice(state: SessionFoldState, entry: JournalEntry.NoticeRecorded) {
         state.loopNoticeCount += 1
-        val kind = obj.str("kind") ?: "UNKNOWN"
+        val kind = entry.kind.name
         state.noticeCountsByKind[kind] = (state.noticeCountsByKind[kind] ?: 0) + 1
-        if (kind == "RETRY") {
+        if (entry.kind == NoticeKind.RETRY) {
             state.retryCount += 1
-            val msg = obj.str("message").orEmpty()
-            if (!msg.startsWith("Transient model failure (")) state.completionChallenges += 1
+            if (!entry.message.startsWith("Transient model failure (")) state.completionChallenges += 1
         }
-        if (kind == "BUDGET_LOW") state.budgetLowNotices += 1
-        if (kind == "COMPACTION") {
-            val turn = turnFor(state, obj, ev)
-            if (turn == null || turn.explicitModelRounds !in turn.compactedRounds) state.compactionCount += 1
+        if (entry.kind == NoticeKind.BUDGET_LOW) state.budgetLowNotices += 1
+        if (entry.kind == NoticeKind.COMPACTION) {
+            val turn = turnFor(state, entry)
+            if (turn.explicitModelRounds !in turn.compactedRounds) state.compactionCount += 1
         }
     }
 
-    private fun applySubagentSettled(state: SessionFoldState, obj: JsonObject) {
-        obj.str("childSessionId")?.let { state.subagentSpawnedIds += it }
-        when (obj.str("status")) {
-            "COMPLETED" -> state.subagentCompleted += 1
-            "INTERRUPTED", "CANCELLED" -> state.subagentCancelled += 1
+    private fun applyAssignments(
+        state: SessionFoldState, treeId: TreeId, parent: SessionId, records: List<ExtensionRecord>,
+    ): Set<String> {
+        // Count each child once, but include usage from every distinct settled attempt, including earlier wakes.
+        val projection = ExecutionProjection.project(treeId, records) { assignment, result ->
+            if (assignment.parentSessionId == parent.value) {
+                state.subagentInputTokens += result.usage?.inputTokens ?: 0
+                state.subagentOutputTokens += result.usage?.outputTokens ?: 0
+            }
+        }
+        for (child in projection.forParent(parent)) {
+            if (!state.subagentSpawnedIds.add(child.childSessionId)) continue
+            if (child.state == AssignmentState.CANCELLED) {
+                state.subagentCancelled++
+            } else if (!child.isActive) {
+                when (child.latestResult?.status) {
+                    AssignmentResultStatus.SUCCEEDED -> state.subagentCompleted++
+                    AssignmentResultStatus.INTERRUPTED, AssignmentResultStatus.CANCELLED -> state.subagentCancelled++
+                    AssignmentResultStatus.FAILED, AssignmentResultStatus.MISSING_RESULT -> state.subagentFailed++
+                    null -> Unit
+                }
+            }
+        }
+        return state.subagentSpawnedIds.toSet()
+    }
+
+    private fun applyLegacySubagent(state: SessionFoldState, entry: JournalEntry.LegacySubagent) {
+        state.subagentSpawnedIds += entry.childSessionId.value
+        if (entry.kind != "settled") return
+        when (entry.status) {
+            TurnStatus.COMPLETED -> state.subagentCompleted += 1
+            TurnStatus.INTERRUPTED -> state.subagentCancelled += 1
             else -> state.subagentFailed += 1
         }
-        parseUsage(obj["usage"] as? JsonObject)?.let { u ->
+        entry.usage?.let { u ->
             state.subagentInputTokens += u.inputTokens; state.subagentOutputTokens += u.outputTokens
         }
     }
 
-    private fun applyTurnRepaired(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
+    private fun applyTurnRepaired(state: SessionFoldState, entry: JournalEntry.TurnRepaired) {
+        val turn = turnFor(state, entry)
         turn.repaired = true
-        val repairedIds = (obj["repairedCallIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-        for (callId in repairedIds) {
+        for (callId in entry.repairedCallIds) {
             val open = turn.openToolByCallId.remove(callId) ?: continue
             open.status = "FAILED"; open.errorCode = "TOOL_OUTCOME_UNKNOWN"
-            open.completedSeq = ev.seq; open.completedAt = ev.recordedAtEpochMillis
+            open.completedSeq = entry.seq; open.completedAt = entry.recordedAtEpochMillis
             state.errorClasses["TOOL_OUTCOME_UNKNOWN"] = (state.errorClasses["TOOL_OUTCOME_UNKNOWN"] ?: 0) + 1
         }
     }
 
-    private fun applyTurnFinished(state: SessionFoldState, obj: JsonObject, ev: StoredEvent) {
-        val turn = turnFor(state, obj, ev) ?: return
-        turn.finishedSeq = ev.seq; turn.finishedAt = ev.recordedAtEpochMillis
-        turn.status = obj.str("status") ?: "COMPLETED"; turn.outcome = obj.str("outcome")
-        turn.errorCode = obj.str("errorCode"); turn.finalResponsePreview = preview(obj.str("finalResponse").orEmpty())
-        (obj["usage"] as? JsonObject)?.let(::parseUsage)?.let { turn.terminalUsage = it }
-        val codes = (obj["unresolvedCodes"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-        if (codes.isNotEmpty()) turn.unresolvedCodes = codes
-        turn.errorCode?.let { code ->
+    private fun applyTurnFinished(state: SessionFoldState, entry: JournalEntry.TurnFinished) {
+        val turn = turnFor(state, entry)
+        turn.finishedSeq = entry.seq; turn.finishedAt = entry.recordedAtEpochMillis
+        turn.status = entry.status.name; turn.outcome = entry.outcome?.name
+        turn.errorCode = entry.errorCode; turn.finalResponsePreview = preview(entry.finalResponse)
+        entry.usage?.let { turn.terminalUsage = it }
+        if (entry.unresolvedCodes.isNotEmpty()) turn.unresolvedCodes = entry.unresolvedCodes
+        entry.errorCode?.let { code ->
             state.errorClasses[code] = (state.errorClasses[code] ?: 0) + 1
             if (code == "MODEL_LOOP_TIMEOUT" || code == "MODEL_LOOP_BUDGET_EXCEEDED") {
-                state.findings += TrajectoryForensicFinding("BUDGET_KILLED_ACTIVE_WORK", ev.seq, "$code: ${obj.str("errorMessage").orEmpty()}")
+                state.findings += TrajectoryForensicFinding("BUDGET_KILLED_ACTIVE_WORK", entry.seq, "$code: ${entry.errorMessage.orEmpty()}")
             }
         }
     }
@@ -314,10 +414,8 @@ class TrajectoryProjector(
         )
     }
 
-    private fun turnFor(state: SessionFoldState, obj: JsonObject, ev: StoredEvent): MutableTurn? {
-        val id = obj.str("turnId") ?: ev.turnId?.value ?: return null
-        return state.getOrCreateTurn(id, ev.seq, ev.recordedAtEpochMillis)
-    }
+    private fun turnFor(state: SessionFoldState, entry: JournalEntry): MutableTurn =
+        state.getOrCreateTurn(requireNotNull(entry.turnId).value, entry.seq, entry.recordedAtEpochMillis)
 
     private fun preview(raw: String): String {
         val flat = raw.replace('\n', ' ').trim()
@@ -326,12 +424,15 @@ class TrajectoryProjector(
 
     companion object {
         const val DEFAULT_PREVIEW_CHARS: Int = 240
-        private const val EXT_PREFIX: String = "ext."
         private val SHELL_TOOL_NAMES = setOf("exec_command", "run_command", "shell", "bash")
         private val FOLLOWUP_PROCESS_TOOLS = setOf("poll_process", "write_stdin", "kill_process")
         private val FILE_READ_TOOLS = setOf("list_dir", "read_file", "grep", "glob")
         private val SCHEMA_ERROR_CODES = setOf("SCHEMA_VALIDATION_FAILED", "INVALID_ARGUMENT", "PATCH_SYNTAX_ERROR")
         private val PHANTOM_RE = Regex(""""(?:path|dir)"\s*:\s*"/(?:context|sessions|mcp|\.agents)(?:/|")""")
         private val REDUNDANT_CD_RE = Regex("""^\s*cd\s+(?:/workspace|/app|\.)(?:\s*&&|\s*;)""")
+        private val READ_ONLY_MODEL_CLIENT = object : ModelClient {
+            override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
+            override fun complete(request: ModelRequest): Flow<ModelEvent> = emptyFlow()
+        }
     }
 }

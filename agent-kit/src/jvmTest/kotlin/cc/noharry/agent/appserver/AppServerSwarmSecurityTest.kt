@@ -6,11 +6,9 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
-import cc.noharry.agent.appserver.core.SwarmAuthorization
-import cc.noharry.agent.appserver.core.SwarmHostConfig
-import cc.noharry.agent.appserver.plugin.AppServerPlugin
-import cc.noharry.agent.appserver.plugin.PluginRegistrar
-import cc.noharry.agent.appserver.plugin.PluginRuntimeBridge
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
+import cc.noharry.agent.appserver.multiagent.SwarmAuthorization
 import cc.noharry.agent.appserver.protocol.ApprovalDecision
 import cc.noharry.agent.appserver.protocol.ApprovalMode
 import cc.noharry.agent.appserver.protocol.ApprovalRespondParams
@@ -26,7 +24,6 @@ import cc.noharry.agent.appserver.protocol.client.AppClient
 import cc.noharry.agent.appserver.protocol.transport.InProcessChannels
 import cc.noharry.agent.kit.subagent.AgentPreset
 import cc.noharry.agent.kit.subagent.AgentProfilePolicy
-import cc.noharry.agent.kit.subagent.SubagentToolProvider
 import cc.noharry.agent.kit.subagent.WorkspaceIsolationMode
 import cc.noharry.agent.kit.swarm.SwarmMemberSpec
 import cc.noharry.agent.model.WireModelClientFactory
@@ -90,7 +87,7 @@ class AppServerSwarmSecurityTest {
     private fun parkingModel(): ModelClient = object : ModelClient {
         override val providerConcurrency = ProviderConcurrencyDeclaration.threadSafe()
         override fun complete(request: ModelRequest): Flow<ModelEvent> = flow {
-            emit(ModelEvent.ToolCall("park", "swarm_wait", """{"mentions_only":true}"""))
+            emit(ModelEvent.ToolCall("park", "report_and_park", """{"report":"ready","mentions_only":true}"""))
             emit(ModelEvent.Completed)
         }
     }
@@ -99,11 +96,12 @@ class AppServerSwarmSecurityTest {
     fun directedBoardMessageIsNeverLeakedToUnrelatedSubscribersOrCoordinator() = runBlocking {
         val dir = Files.createTempDirectory("swarm-dm-privacy-flog").toFile()
         val store = openFlog(dir)
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { parkingModel() },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL),
-                swarmConfig = SwarmHostConfig(enableTools = true),
+                plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -117,10 +115,10 @@ class AppServerSwarmSecurityTest {
             val cW3 = attach(server, scope, "c-w3").also { it.initialize(InitializeParams("tui")) }
             val rootSid = cRoot.createSession(SessionCreateParams()).sessionId
             val treeId = TreeId(rootSid)
-            val auth = server.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER).encodeJson()
-            val m1 = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w1", AgentPreset.WORKER, "park", authorizationJson = auth))
-            val m2 = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w2", AgentPreset.WORKER, "park", authorizationJson = auth))
-            val m3 = server.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w3", AgentPreset.WORKER, "park", authorizationJson = auth))
+            val auth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(rootSid), AgentPreset.WORKER).encodeJson()
+            val m1 = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w1", AgentPreset.WORKER, "park", authorizationJson = auth))
+            val m2 = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w2", AgentPreset.WORKER, "park", authorizationJson = auth))
+            val m3 = multiAgent.swarmCoordinator.addMember(treeId, SessionId(rootSid), SwarmMemberSpec("w3", AgentPreset.WORKER, "park", authorizationJson = auth))
             awaitCondition { cRoot.swarmStatus(rootSid).members.size == 3 && cRoot.swarmStatus(rootSid).members.all { it.state == SwarmMemberStateDto.PARKED } }
 
             cRoot.subscribe(rootSid); cW2.subscribe(m2.sessionId); cW3.subscribe(m3.sessionId)
@@ -129,7 +127,7 @@ class AppServerSwarmSecurityTest {
             val j3 = scope.launch { cW3.notificationsOf(ServerNotifications.BOARD_UPDATED).collect { w3Events += it } }
             delay(60L)
 
-            server.swarmCoordinator.postMessage(treeId, SessionId(m1.sessionId), "secret-dm-for-w2", directedTo = m2.memberId)
+            multiAgent.swarmCoordinator.postMessage(treeId, SessionId(m1.sessionId), "secret-dm-for-w2", directedTo = m2.memberId)
             awaitCondition { w2Events.any { it.message?.body == "secret-dm-for-w2" } }
             delay(150L)
 
@@ -188,26 +186,18 @@ class AppServerSwarmSecurityTest {
             canSpawn = true, maxSpawnDepth = 2, allowWrite = false, allowShell = false,
             allowedTools = setOf("spawn_subagent", "await_subagent"), deniedTools = setOf("exec_command", "write_file"),
         )
-        val subPlugin = object : AppServerPlugin {
-            override val pluginId = "nested-preset-probe"
-            override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) {
-                registrar.addToolProvider(
-                    SubagentToolProvider(
-                        host = runtimeBridge.subagentHost!!,
-                        presetBindingFactory = { p, pt, c, ct, pol ->
-                            spawned += p to c
-                            val applied = if (spawned.size == 1) restrictedDepth1Policy else pol
-                            runtimeBridge.subagentChildBindingForPreset(p, pt, c, ct, applied)
-                        },
-                    ),
-                )
-            }
-        }
+        val multiAgent = MultiAgentPlugin(
+            MultiAgentPluginConfig(
+                enableSubagentTools = true, maxDepth = 2,
+                subagentPolicyInterceptor = { _, _, pol -> if (spawned.isEmpty()) restrictedDepth1Policy else pol },
+                onSubagentChildCreated = { p, c, _ -> spawned += p to c },
+            ),
+        )
         val server = AppServer(
             AppServerConfig(
                 MemorySessionStore(), WireModelClientFactory { nestedSubagentModel() },
-                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true, allowUnsignedPackages = true),
-                toolProviders = listOf(probeTools(writes, shells)), plugins = listOf(subPlugin), maxSubagentDepth = 2,
+                profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
+                toolProviders = listOf(probeTools(writes, shells)), plugins = listOf(multiAgent), maxSubagentDepth = 2,
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -217,8 +207,8 @@ class AppServerSwarmSecurityTest {
             val sid = c.createSession(SessionCreateParams()).sessionId
             c.startTurn(TurnStartParams(sid, "root-nest"))
             awaitCondition { spawned.size >= 2 }
-            val (d1Id, d2Id) = spawned[1]
-            val outcome = withTimeout(5_000L) { server.subagentHost.awaitSubagent(d1Id, d2Id) }
+            val (_, d2Id) = spawned[1]
+            val outcome = withTimeout(5_000L) { multiAgent.executionService.awaitAssignment(TreeId(sid), "asg:${d2Id.value}") }
             assertNotNull(outcome)
             assertEquals("Depth-2 WORKER must NOT widen depth-1 allowWrite=false", 0, writes.get())
             assertEquals("Depth-2 WORKER must NOT widen depth-1 allowShell=false", 0, shells.get())
@@ -239,15 +229,16 @@ class AppServerSwarmSecurityTest {
                         emit(ModelEvent.ToolCall("s1", "swarm_add", """{"name":"l4child","preset":"worker","brief":"park-now"}""")); emit(ModelEvent.Completed)
                     }
                     "spawn-under-l4" in text -> { emit(ModelEvent.TextDelta("done")); emit(ModelEvent.Completed) }
-                    else -> { emit(ModelEvent.ToolCall("pk", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
+                    else -> { emit(ModelEvent.ToolCall("pk", "report_and_park", """{"report":"ready","mentions_only":true}""")); emit(ModelEvent.Completed) }
                 }
             }
         }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { spawnModel },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                swarmConfig = SwarmHostConfig(enableTools = true),
+                plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -258,7 +249,7 @@ class AppServerSwarmSecurityTest {
             }
             // L3 durable session policy DENY_ALL must narrow derived SwarmAuthorization even on APPROVE_ALL connection.
             val l3Sid = c.createSession(SessionCreateParams(approvalMode = ApprovalMode.DENY_ALL)).sessionId
-            val l3Auth = server.deriveSwarmAuthorization(TreeId(l3Sid), SessionId(l3Sid), AgentPreset.WORKER)
+            val l3Auth = multiAgent.deriveSwarmAuthorization(TreeId(l3Sid), SessionId(l3Sid), AgentPreset.WORKER)
             assertEquals(ApprovalMode.DENY_ALL, l3Auth.maxApprovalMode)
 
             // L4 turn approvalMode=ASK (strictly narrower than APPROVE_ALL connection) must persist on spawned Swarm member.
@@ -266,7 +257,7 @@ class AppServerSwarmSecurityTest {
             c.subscribe(l4Sid)
             c.startTurn(TurnStartParams(l4Sid, "spawn-under-l4", approvalMode = ApprovalMode.ASK))
             awaitCondition { c.swarmStatus(l4Sid).members.any { it.name == "l4child" && it.state == SwarmMemberStateDto.PARKED } }
-            val persistedRecord = server.swarmCoordinator.board.snapshot(TreeId(l4Sid)).memberByName("l4child")
+            val persistedRecord = multiAgent.swarmCoordinator.board.snapshot(TreeId(l4Sid)).memberByName("l4child")
             val persistedAuth = SwarmAuthorization.decodeJsonOrNull(persistedRecord?.authorizationJson)
             assertNotNull(persistedAuth)
             assertEquals("Persisted SwarmAuthorization must inherit L4 turn approvalMode=ASK", ApprovalMode.ASK, persistedAuth!!.maxApprovalMode)

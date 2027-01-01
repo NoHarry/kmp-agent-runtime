@@ -4,6 +4,53 @@ All notable changes are listed here. Starting with `1.0.0`, the core conversatio
 (`:agent-runtime`) are stable; Ring-2 extensions and model adapters (`:agent-kit`) carry `@ExperimentalAgentRuntimeApi`,
 and the App Server host & standalone protocol (`:agent-kit`, `:agent-app-protocol`) carry `@ExperimentalAppServerApi`.
 
+## 1.1.0-SNAPSHOT (Unreleased)
+
+> **Breaking (One-Shot Multi-Agent & AppServer Plugin Cutover):** Completes the 3-ring architecture split:
+> Ring-1 (`:agent-runtime`) is strictly domain-agnostic, Ring-2 (`:agent-kit`) owns unified multi-agent execution,
+> and `AppServer` core carries zero Swarm/Subagent coupling (composed via first-party `MultiAgentPlugin`).
+> Existing `1.0.2` `.flog` files remain wire-compatible and legacy `v2.subagent.*` events remain read-only projectable.
+
+- **Experimental AppServer plugin API changes.** Recompile host plugins implementing `PluginRuntimeBridge`.
+  `startScopedTurn` now accepts an optional absolute `deadlineEpochMillis`. `CallerPolicySnapshot` includes
+  `sessionModel` from the same durable read as the session policy. `EXTENSION_STORAGE` grants enqueue-only
+  work writes by default. Grant `WORK_TRANSITIONS` explicitly for in-namespace claim, consume, complete, and
+  cancel operations. Child contributions always allow enqueue only. The optional `deliverNotification`
+  retry key preserves per-connection acknowledgements across partial delivery failures.
+- `swarm/launch` preserves admitted coordinators across receipt retries and records pending rollback before
+  cancelling launch-owned assignments. Channel A plugin notifications wait for transport delivery.
+  `TrajectoryProjector.projectJournal` has an overload accepting `ScopedExtensions` for Ring-2 assignment
+  metrics. Store-backed projections and `MetricsExportV1` include them automatically.
+
+- **Breaking. Domain-Agnostic Ring-1 Syscall Table (`:agent-runtime`).**
+  - Removed legacy Ring-1 `SubagentCoordinator` / `SubagentHost` / `SubagentContracts` (`SubagentSpec`, `SubagentHandle`,
+    `SubagentEvent`, `SubagentRunTracker`).
+  - Added six minimal domain-agnostic Ring-1 primitives on `AgentRuntime`: `SessionTree`, `TurnOutcomeReader`,
+    `ExecutionJournal`, `ScopedExtensions` (physical `ext:<stream>` isolation + durable work queue + atomic
+    `ConsumptionReceipt`), `ExecutionSupervisor`, and exact `ToolAccess` (`ToolId(providerId, toolName)`).
+  - Preserved CRC32C `.flog` binary framing and read-only `JournalEntry.LegacySubagent` projection for `1.0.2` logs.
+- **Breaking. Unified Ring-2 Child Execution & First-Party `MultiAgentPlugin` (`:agent-kit`).**
+  - Unified one-shot `SubagentToolProvider` and persistent `SwarmCoordinator`/`BoardService`/`SwarmToolProvider` onto
+    Ring-2 `ChildExecutionService` with durable `AssignmentRecord` / `AssignmentResult` settlement, atomic
+    `ConsumptionReceipt` acknowledgements, honest `MISSING_RESULT` classification, human-friendly handle normalization,
+    and full `.flog` crash-boundary recovery.
+  - Decoupled `AppServer` core and `AppServerConfig` from all Swarm/Subagent types (removed `SwarmHostConfig`,
+    `AppServerConfig.swarmConfig`, `AppServer.swarmCoordinator`, `AppServer.executionService`, and fixed core
+    `swarm/*` routes) and extracted them into first-party `cc.noharry.agent.appserver.multiagent.MultiAgentPlugin`.
+  - Upgraded `PluginKernel` & `PluginRuntimeBridge` to host-issued `PluginGrant` / `PluginCapability` /
+    `PluginTrustVerifier` (fail-closed default `AppServerPlugin.isSigned = false`, scoped `AgentRuntime` facade with
+    zero `DefaultAgentRuntime` or raw `SessionStore` exposure, generic host attach/background/recovery/child-bounds hooks).
+  - Migrated `SessionReadProjector`, `TrajectoryProjector`, and `DualChannelStreamPump` onto typed Ring-1
+    `ExecutionJournal` and `TurnOutcomeReader` (zero raw `"v2.*"` kernel event string parsing in Ring-2/AppServer).
+  - Added CI architecture boundary gates in `buildSrc` (`ArchitectureBoundaryRules`) enforcing Ring-1 isolation,
+    `AppServer` core isolation, and zero Ring-2 `"v2.*"` kernel event parsing.
+- **Breaking. Experimental Protocol v3 Multi-Agent Additions (`:agent-app-protocol`).**
+  - Removed legacy `SessionSummaryDto.pendingChildReports`.
+  - Added structured `swarm/launch` (`SwarmLaunchParams` / `SwarmLaunchResult`), assignment RPCs
+    (`assignment/list`, `assignment/read`, `assignment/await`, `assignment/cancel`), lossless Channel A
+    `assignment/updated` notifications, `ProtocolFeatures.MULTIAGENT_ASSIGNMENTS_V1` / `SWARM_LAUNCH_V1`, and
+    typed `AppClient` helpers.
+
 ## 1.0.2 (2026-12-31)
 
 - **Tiered Compaction & Summarizer Hardening (`:agent-kit`).**

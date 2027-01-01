@@ -45,22 +45,41 @@ data class ExtensionRoute(
  * `config/...`) are reserved and cannot be hijacked by extensions.
  */
 internal class ExtensionRpcRouter {
-    private val mutex = Mutex()
-    private val routes = LinkedHashMap<String, ExtensionRoute>()
+    private data class OwnedRoute(val route: ExtensionRoute, val ownerToken: String)
 
-    suspend fun register(route: ExtensionRoute) = mutex.withLock {
-        require(route.method !in RESERVED_CORE_METHODS) {
-            "Extension '${route.ownerId}' cannot override reserved core RPC method '${route.method}'."
+    private val mutex = Mutex()
+    private val routes = LinkedHashMap<String, OwnedRoute>()
+
+    suspend fun register(route: ExtensionRoute, ownerToken: String = route.ownerId) =
+        registerBatch(listOf(route), ownerToken)
+
+    /** Atomically validates and registers all [batch] routes; on any failure, zero routes are added. */
+    suspend fun registerBatch(batch: List<ExtensionRoute>, ownerToken: String) = mutex.withLock {
+        if (batch.isEmpty()) return@withLock
+        val seenInBatch = LinkedHashSet<String>()
+        for (route in batch) {
+            require(route.method !in RESERVED_CORE_METHODS) {
+                "Extension '${route.ownerId}' cannot override reserved core RPC method '${route.method}'."
+            }
+            require(seenInBatch.add(route.method)) {
+                "Duplicate extension RPC method '${route.method}' in batch for '${route.ownerId}'."
+            }
+            val existing = routes[route.method]
+            require(existing == null || existing.ownerToken == ownerToken) {
+                "Extension RPC method '${route.method}' is already owned by '${existing?.route?.ownerId}'."
+            }
         }
-        val existing = routes[route.method]
-        require(existing == null || existing.ownerId == route.ownerId) {
-            "Extension RPC method '${route.method}' is already owned by '${existing?.ownerId}'."
-        }
-        routes[route.method] = route
+        for (route in batch) routes[route.method] = OwnedRoute(route, ownerToken)
     }
 
     suspend fun unregisterOwner(ownerId: String): Int = mutex.withLock {
-        val toRemove = routes.entries.filter { it.value.ownerId == ownerId }.map { it.key }
+        val toRemove = routes.entries.filter { it.value.route.ownerId == ownerId }.map { it.key }
+        toRemove.forEach(routes::remove)
+        toRemove.size
+    }
+
+    suspend fun unregisterOwnerToken(ownerToken: String): Int = mutex.withLock {
+        val toRemove = routes.entries.filter { it.value.ownerToken == ownerToken }.map { it.key }
         toRemove.forEach(routes::remove)
         toRemove.size
     }
@@ -72,7 +91,7 @@ internal class ExtensionRpcRouter {
         params: JsonElement?,
         context: ExtensionRpcContext,
     ): Pair<Boolean, JsonElement?> {
-        val route = mutex.withLock { routes[method] } ?: return false to null
+        val route = mutex.withLock { routes[method]?.route } ?: return false to null
         if (route.requiresInteractive && !context.ceiling.interactive) {
             throw RpcErrorMapper.rejected(
                 RpcErrorMapper.CODE_INTERACTION_UNAVAILABLE,
@@ -102,10 +121,6 @@ internal class ExtensionRpcRouter {
             "turn/interrupt",
             "approval/respond",
             "question/answer",
-            "swarm/status",
-            "swarm/board",
-            "swarm/post",
-            "swarm/close",
             "config/get",
             "config/setOption",
             "config/setModel",

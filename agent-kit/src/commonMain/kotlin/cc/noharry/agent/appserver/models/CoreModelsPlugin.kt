@@ -16,6 +16,8 @@ import cc.noharry.agent.models.ModelProviderCatalog
 @ExperimentalAppServerApi
 object CoreModelsPlugin : AppServerPlugin {
     override val pluginId: String = "models"
+    override val trustedPublisher: String = AppServerPlugin.FIRST_PARTY_PUBLISHER
+    override val isSigned: Boolean = true
 
     /** Default multi-wire model client factory backed by `:agent-models`. */
     fun clientFactory(): WireModelClientFactory = DefaultWireModelClientFactory()

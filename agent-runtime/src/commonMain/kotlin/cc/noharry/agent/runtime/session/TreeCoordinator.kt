@@ -71,6 +71,7 @@ internal data class TreeCommitRequest(
     val expectedHeads: Map<StreamId, Long> = emptyMap(),
     val epoch: Long? = null,
     val liveEvents: List<SessionEvent> = emptyList(),
+    val allowedWorkNamespaces: Set<String>? = null,
 )
 
 /**
@@ -420,6 +421,7 @@ internal class TreeCoordinator(
             authority = WriteAuthority.TreeOwner(treeId, epoch), durability = req.durability,
             expectedHeads = req.expectedHeads, events = req.events, objects = req.objects,
             work = req.work, summaryPatch = req.summaryPatch, committedAtEpochMillis = now,
+            allowedWorkNamespaces = req.allowedWorkNamespaces,
         )
         val result = store.commit(treeId, change)
         if (result is CommitResult.Committed) {

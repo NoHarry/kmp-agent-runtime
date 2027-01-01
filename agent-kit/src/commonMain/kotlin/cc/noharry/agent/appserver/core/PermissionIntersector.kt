@@ -2,7 +2,9 @@ package cc.noharry.agent.appserver.core
 
 import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
+import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
 import cc.noharry.agent.spi.RuntimeEffectKind
+import cc.noharry.agent.spi.ToolAccess
 
 /** Sandbox strictness lattice (`STRICT` > `AUTO` > `OFF`). Intersection picks the stricter mode. */
 @ExperimentalAppServerApi
@@ -59,7 +61,7 @@ data class ToolPermissionContext(
     val toolName: String, val effectKind: RuntimeEffectKind = RuntimeEffectKind.UNKNOWN,
     val domain: String? = null, val requiresShell: Boolean = false, val requiresFileEdit: Boolean = false,
     val askBeforeAction: Boolean = false, val untrustedPackage: Boolean = false, val alreadyRememberedInSession: Boolean = false,
-    val providerId: String? = null, val trustedAutoApprove: Boolean = false,
+    val providerId: String? = null, val trustedAutoApprove: Boolean = false, val actualDescriptorName: String? = null,
 )
 
 /** Combined fail-closed policy across `L1(Profile) ∩ L2(Connection) ∩ L3(Session) ∩ L4(Turn)`. */
@@ -130,8 +132,68 @@ object PermissionIntersector {
         else -> a.intersect(b)
     }
 
-    /** Monotonically intersects two optional tool/provider allowlists (`null` = unrestricted, empty = allow none). */
+    /**
+     * Monotonically intersects two optional tool allowlists (`null` = unrestricted, empty = allow none),
+     * intersecting provider and descriptor components separately so qualified/unqualified wildcards never widen.
+     */
     fun intersectToolAllowLists(a: Set<String>?, b: Set<String>?): Set<String>? {
+        val na = a?.let(::normalizePatterns)
+        val nb = b?.let(::normalizePatterns)
+        return when {
+            na == null -> nb
+            nb == null -> na
+            else -> buildSet {
+                for (pa in na) {
+                    for (pb in nb) {
+                        intersectToolPatternPair(pa, pb)?.let(::add)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun intersectToolPatternPair(a: String, b: String): String? {
+        val (provA, descA) = splitToolPattern(a)
+        val (provB, descB) = splitToolPattern(b)
+        val prov = intersectOptionalWildcard(provA, provB) ?: if (provA == null && provB == null) null else return null
+        val desc = intersectWildcardPair(descA, descB) ?: return null
+        return if (prov != null) "${prov}__$desc" else desc
+    }
+
+    private fun splitToolPattern(pattern: String): Pair<String?, String> {
+        val sep = pattern.indexOf("__")
+        return if (sep > 0 && sep + 2 < pattern.length) {
+            pattern.substring(0, sep) to pattern.substring(sep + 2)
+        } else {
+            null to pattern
+        }
+    }
+
+    private fun intersectOptionalWildcard(a: String?, b: String?): String? = when {
+        a == null -> b
+        b == null -> a
+        else -> intersectWildcardPair(a, b)
+    }
+
+    private fun intersectWildcardPair(a: String, b: String): String? = when {
+        a == "*" -> b
+        b == "*" -> a
+        a == b -> a
+        !a.endsWith("*") && !b.endsWith("*") -> null
+        a.endsWith("*") && !b.endsWith("*") -> if (b.startsWith(a.dropLast(1))) b else null
+        !a.endsWith("*") && b.endsWith("*") -> if (a.startsWith(b.dropLast(1))) a else null
+        else -> {
+            val pa = a.dropLast(1); val pb = b.dropLast(1)
+            when {
+                pa.startsWith(pb) -> a
+                pb.startsWith(pa) -> b
+                else -> null
+            }
+        }
+    }
+
+    /** Monotonically intersects two optional provider ID allowlists (exact provider matching, no `provider__` tool suffix folding). */
+    fun intersectProviderAllowLists(a: Set<String>?, b: Set<String>?): Set<String>? {
         val na = a?.let(::normalizePatterns)
         val nb = b?.let(::normalizePatterns)
         return when {
@@ -148,6 +210,27 @@ object PermissionIntersector {
     fun unionToolDenyLists(a: Set<String>, b: Set<String>): Set<String> =
         normalizePatterns(a) + normalizePatterns(b)
 
+    /** Projects [effective]'s non-wildcard tool allow/deny lists into Ring-1's closed monotonic [ToolAccess] algebra. */
+    @OptIn(ExperimentalAgentRuntimeApi::class)
+    fun toToolAccess(effective: EffectivePermissionPolicy): ToolAccess =
+        toExactToolAccess(effective.allowedTools, effective.deniedTools)
+
+    /**
+     * Projects nullable allow/deny patterns into Ring-1 exact [ToolAccess] without degrading wildcard patterns (`fs__*`).
+     * Wildcard patterns remain enforced by [isToolPermitted] against exact `providerId__descriptorName` identities.
+     */
+    @OptIn(ExperimentalAgentRuntimeApi::class)
+    fun toExactToolAccess(allowedTools: Set<String>?, deniedTools: Set<String>): ToolAccess {
+        val base = when {
+            allowedTools == null -> ToolAccess.All
+            allowedTools.isEmpty() -> ToolAccess.None
+            allowedTools.any { '*' in it } -> ToolAccess.All
+            else -> ToolAccess.of(allowedTools)
+        }
+        val exactDenied = deniedTools.filterTo(LinkedHashSet()) { '*' !in it }
+        return base.minus(exactDenied)
+    }
+
     /** Returns whether a whole [ToolProvider] is permitted by [effective] provider allow/deny rules. */
     fun isProviderPermitted(effective: EffectivePermissionPolicy, providerId: String): Boolean {
         val normalized = normalizePattern(providerId) ?: return false
@@ -156,14 +239,43 @@ object PermissionIntersector {
         return allowed == null || matchesAnyPattern(normalized, allowed)
     }
 
-    /** Returns whether [toolName] (optionally qualified by [providerId]) is permitted by [effective] tool/provider filters. */
-    fun isToolPermitted(effective: EffectivePermissionPolicy, toolName: String, providerId: String? = null): Boolean {
+    /** Returns whether [toolName] (optionally qualified by [providerId] & [actualDescriptorName]) is permitted. */
+    fun isToolPermitted(
+        effective: EffectivePermissionPolicy,
+        toolName: String,
+        providerId: String? = null,
+        actualDescriptorName: String? = null,
+    ): Boolean {
         if (providerId != null && !isProviderPermitted(effective, providerId)) return false
-        val candidates = toolNameCandidates(toolName, providerId)
-        if (candidates.isEmpty()) return false
-        if (candidates.any { matchesAnyPattern(it, effective.deniedTools) }) return false
-        val allowed = effective.allowedTools
-        return allowed == null || candidates.any { matchesAnyPattern(it, allowed) }
+        val full = normalizePattern(toolName) ?: return false
+        val pid = providerId?.let(::normalizePattern)
+        val exactDesc = actualDescriptorName?.let(::normalizePattern)
+        if (exactDesc != null) {
+            if (effective.deniedTools.any { matchesToolPattern(it, exactDesc, pid) }) return false
+            val allowed = effective.allowedTools
+            return allowed == null || allowed.any { matchesToolPattern(it, exactDesc, pid) }
+        }
+        val candidates = candidateDescriptors(toolName, providerId).ifEmpty { listOf(full) }
+        if (candidates.any { cand -> effective.deniedTools.any { matchesToolPattern(it, cand, pid) } }) return false
+        val allowed = effective.allowedTools ?: return true
+        return candidates.all { cand -> allowed.any { matchesToolPattern(it, cand, pid) } }
+    }
+
+    /** Recognizes both raw (`"${rawProviderId}__"`) and trimmed prefixes so trailing-space IDs cannot bypass wildcards. */
+    internal fun candidateDescriptors(toolName: String, providerId: String?): List<String> {
+        val rawFull = toolName.lowercase()
+        val full = rawFull.trim()
+        if (full.isEmpty()) return emptyList()
+        val out = linkedSetOf(full)
+        val rawPid = providerId?.lowercase().orEmpty()
+        if (rawPid.isNotEmpty() && rawFull.startsWith("${rawPid}__") && rawFull.length > rawPid.length + 2) {
+            rawFull.removePrefix("${rawPid}__").trim().takeIf(String::isNotEmpty)?.let(out::add)
+        }
+        val pid = rawPid.trim()
+        if (pid.isNotEmpty() && full.startsWith("${pid}__") && full.length > pid.length + 2) {
+            full.removePrefix("${pid}__").trim().takeIf(String::isNotEmpty)?.let(out::add)
+        }
+        return out.toList()
     }
 
     /** Derives a monotonic non-interactive subagent [ConnectionCeiling] that never widens [parent]. */
@@ -211,7 +323,7 @@ object PermissionIntersector {
 
     /** Evaluates Layer 5 (Tool) against an intersected [EffectivePermissionPolicy]. */
     fun evaluateTool(effective: EffectivePermissionPolicy, tool: ToolPermissionContext): ToolPermissionDecision {
-        if (!isToolPermitted(effective, tool.toolName, tool.providerId)) {
+        if (!isToolPermitted(effective, tool.toolName, tool.providerId, tool.actualDescriptorName)) {
             return ToolPermissionDecision.Deny(CODE_TOOL_NOT_ALLOWED, "Tool '${tool.toolName}' is not permitted by effective preset/profile policy.")
         }
         if (tool.requiresShell && !effective.shellEnabled) return ToolPermissionDecision.Deny(CODE_SHELL_DISABLED, "Shell execution is disabled by effective policy.")
@@ -264,19 +376,26 @@ object PermissionIntersector {
 
     private fun normalizePatterns(raw: Set<String>): Set<String> = raw.mapNotNullTo(LinkedHashSet(), ::normalizePattern)
 
-    private fun toolNameCandidates(toolName: String, providerId: String?): List<String> {
-        val full = normalizePattern(toolName) ?: return emptyList()
-        val short = full.substringAfter("__")
-        val pid = providerId?.let(::normalizePattern)
-        return buildList {
-            add(full)
-            if (short != full) add(short)
-            if (pid != null) add("${pid}__$short")
+    private fun matchesToolPattern(pattern: String, descriptor: String, providerId: String?): Boolean {
+        val (patProv, patDesc) = splitToolPattern(pattern)
+        if (patProv != null) {
+            if (providerId != null) {
+                return matchesWildcard(providerId, patProv) && matchesWildcard(descriptor, patDesc)
+            }
+            val (candProv, candDesc) = splitToolPattern(descriptor)
+            return candProv != null && matchesWildcard(candProv, patProv) && matchesWildcard(candDesc, patDesc)
+        }
+        return if (providerId != null) {
+            matchesWildcard(descriptor, patDesc)
+        } else {
+            val (_, candDesc) = splitToolPattern(descriptor)
+            matchesWildcard(descriptor, patDesc) || matchesWildcard(candDesc, patDesc)
         }
     }
 
+    private fun matchesWildcard(candidate: String, pattern: String): Boolean =
+        pattern == "*" || pattern == candidate || (pattern.endsWith("*") && candidate.startsWith(pattern.dropLast(1)))
+
     private fun matchesAnyPattern(candidate: String, patterns: Set<String>): Boolean =
-        patterns.any { pattern ->
-            pattern == "*" || pattern == candidate || (pattern.endsWith("*") && candidate.startsWith(pattern.dropLast(1)))
-        }
+        patterns.any { matchesWildcard(candidate, it) }
 }

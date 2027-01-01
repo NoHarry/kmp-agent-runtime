@@ -90,38 +90,21 @@ private fun prepareSingleObject(tree: MemoryTreeState, key: ObjectKey, obj: Pend
     return PreparedObject(key, PublishedObject(ref, bytes), clearStaged = obj is PendingObject.Staged)
 }
 
-internal fun planWorkChanges(tree: MemoryTreeState, changes: List<WorkChange>): PlanResult<Map<DeliveryId, WorkItem>> {
+internal fun planWorkChanges(
+    tree: MemoryTreeState,
+    changes: List<WorkChange>,
+    allowedWorkNamespaces: Set<String>? = null,
+): PlanResult<Map<DeliveryId, WorkItem>> {
     if (changes.isEmpty()) return PlanResult.Ok(emptyMap())
     val overlay = LinkedHashMap(tree.workItems)
     val touched = linkedMapOf<DeliveryId, WorkItem>()
     for (change in changes) {
-        val next = applyWorkChange(tree.treeId, overlay[change.deliveryId], change)
+        val next = WorkTransitionReducer.reduce(tree.treeId, overlay[change.deliveryId], change, WorkTransitionMode.LIVE_COMMIT, allowedWorkNamespaces)
             ?: return PlanResult.Failure("Invalid work transition for delivery '${change.deliveryId.value}'.")
         overlay[change.deliveryId] = next
         touched[change.deliveryId] = next
     }
     return PlanResult.Ok(touched)
-}
-
-private fun applyWorkChange(treeId: TreeId, current: WorkItem?, change: WorkChange): WorkItem? = when (change) {
-    is WorkChange.Enqueue -> if (current != null) null else WorkItem(
-        change.deliveryId, treeId, change.targetStreamId, change.kind, change.payloadJson,
-        WorkStatus.PENDING, createdAtEpochMillis = change.recordedAtEpochMillis, updatedAtEpochMillis = change.recordedAtEpochMillis,
-    )
-    is WorkChange.Claim -> if (current == null || current.status !in CLAIMABLE) null else current.copy(
-        status = WorkStatus.CLAIMED, claimToken = change.claimToken, claimedBy = change.claimedBy,
-        updatedAtEpochMillis = change.recordedAtEpochMillis,
-    )
-    is WorkChange.Consume -> transitionWork(current, CLAIMABLE, WorkStatus.CONSUMED, change.claimToken, change.recordedAtEpochMillis)
-    is WorkChange.Complete -> transitionWork(current, COMPLETABLE, WorkStatus.COMPLETED, change.claimToken, change.recordedAtEpochMillis)
-    is WorkChange.Cancel -> if (current == null || current.status in TERMINAL) null
-    else current.copy(status = WorkStatus.CANCELLED, updatedAtEpochMillis = change.recordedAtEpochMillis)
-}
-
-private fun transitionWork(current: WorkItem?, allowed: Set<WorkStatus>, target: WorkStatus, claimToken: String?, ts: Long): WorkItem? {
-    if (current == null || current.status !in allowed) return null
-    if (current.status == WorkStatus.CLAIMED && claimToken != null && claimToken != current.claimToken) return null
-    return current.copy(status = target, updatedAtEpochMillis = ts)
 }
 
 private class SummaryPlanState(
@@ -216,5 +199,3 @@ private fun mergeSummaryPatch(current: SessionSummaryRecord, patch: SummaryPatch
 }
 
 private val CLAIMABLE = setOf(WorkStatus.PENDING, WorkStatus.CLAIMED)
-private val COMPLETABLE = setOf(WorkStatus.PENDING, WorkStatus.CLAIMED, WorkStatus.CONSUMED)
-private val TERMINAL = setOf(WorkStatus.COMPLETED, WorkStatus.CANCELLED)

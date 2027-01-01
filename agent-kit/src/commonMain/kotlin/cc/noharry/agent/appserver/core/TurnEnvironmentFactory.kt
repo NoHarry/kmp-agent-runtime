@@ -1,4 +1,7 @@
-@file:OptIn(cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class)
+@file:OptIn(
+    cc.noharry.agent.spi.ExperimentalAgentRuntimeApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
+)
 
 package cc.noharry.agent.appserver.core
 
@@ -15,7 +18,6 @@ import cc.noharry.agent.appserver.plugin.HostTurnLifecycleHook
 import cc.noharry.agent.appserver.plugin.PluginKernel
 import cc.noharry.agent.kit.coding.CodingVerificationHook
 import cc.noharry.agent.kit.compaction.TieredCompactionStrategy
-import cc.noharry.agent.kit.swarm.SwarmToolProvider
 import cc.noharry.agent.models.ModelContextWindowCatalog
 import cc.noharry.agent.session.CompactionStrategy
 import cc.noharry.agent.session.CompletionHook
@@ -29,6 +31,7 @@ import cc.noharry.agent.session.TurnLifecycleHook
 import cc.noharry.agent.session.TurnLifecycleOutcome
 import cc.noharry.agent.spi.ProviderConcurrencyDeclaration
 import cc.noharry.agent.spi.RuntimeEffectKind
+import cc.noharry.agent.spi.ToolAccess
 import cc.noharry.agent.spi.ToolExecutionTrustLevel
 import cc.noharry.agent.spi.ToolProvider
 import cc.noharry.agent.spi.model.ModelClient
@@ -102,41 +105,65 @@ internal class TurnEnvironmentFactory(
         sessionModel: ModelRef? = null,
         hostLifecycleHooks: List<HostTurnLifecycleHook> = emptyList(),
         extraToolProviders: List<ToolProvider> = emptyList(),
+        extraProviderTrustLevel: ToolExecutionTrustLevel = ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY,
         extraContextContributors: List<ContextContributor> = emptyList(),
+        extraToolAccess: ToolAccess? = null,
     ): TurnEnvironment {
         val snap = configStore.snapshot.value
         val effectivePolicy = PermissionIntersector.intersect(effectiveL1Policy(snap), connectionCeiling, sessionPolicy, turnPolicy)
         val effectiveEffort = reasoningEffort?.takeIf { it.isNotBlank() } ?: snap.reasoningEffort?.takeIf { it.isNotBlank() }
         val resolved = resolveModelForTurn(snap, sessionModel, effectiveEffort)
         val pluginCaps = pluginKernel.snapshot()
-        val baseProviders = staticToolProviders + pluginCaps.toolProviders
-        val uniqueExtraProviders = extraToolProviders.filter { extra ->
-            baseProviders.none { it === extra || it.providerId == extra.providerId }
-        }
-        val trustLevels = resolveTrustLevels(pluginCaps, uniqueExtraProviders)
-        val allProviders = baseProviders + uniqueExtraProviders
-        val permittedProviders = allProviders.filter { PermissionIntersector.isProviderPermitted(effectivePolicy, it.providerId) }
-        val effectiveRequired = staticRequiredProviderIds.filterTo(LinkedHashSet()) {
-            PermissionIntersector.isProviderPermitted(effectivePolicy, it)
-        }
+        val (permittedProviders, trustLevels, effectiveRequired) =
+            assembleToolSurface(pluginCaps, extraToolProviders, extraProviderTrustLevel, effectivePolicy)
         val (perTurnHookFactory, turnCompaction) = bindTurnHooksAndCompaction(pluginCaps, resolved.client, resolved.modelRef)
         val effectiveMaxHistoryChars = staticMaxHistoryChars ?: resolveModelHistoryChars(resolved.modelRef.providerId, resolved.modelRef.modelId)
+        val effectiveAccess = PermissionIntersector.toToolAccess(effectivePolicy)
+            .intersect(extraToolAccess ?: ToolAccess.All)
+            .takeUnless { it == ToolAccess.All }
         val binding = TurnExecutionBinding(
             modelClient = resolved.client, modelRef = resolved.modelRef, providerConcurrency = resolved.providerConcurrency.takeIf { it > 0 },
             toolProviders = permittedProviders, providerTrustLevels = trustLevels,
-            toolPolicyEvaluator = buildPolicyEvaluator(effectivePolicy),
+            toolPolicyEvaluator = buildPolicyEvaluator(effectivePolicy, pluginCaps.trustedAutoApproveTools, pluginCaps.observedDescriptors),
             maxRounds = maxRounds ?: defaultMaxRounds, deadlineMillis = deadlineMillis, deadlineEpochMillis = deadlineEpochMillis,
             contextContributors = staticContributors + pluginCaps.contextContributors + extraContextContributors,
-            completionHookFactory = perTurnHookFactory,
-            compactionStrategy = turnCompaction,
-            maxHistoryChars = effectiveMaxHistoryChars,
+            completionHookFactory = perTurnHookFactory, compactionStrategy = turnCompaction, maxHistoryChars = effectiveMaxHistoryChars,
             turnLifecycleHook = bridgeTurnLifecycleHooks(hostLifecycleHooks + pluginCaps.turnLifecycleHooks),
             requestId = requestId, maxToolCallsPerTurn = maxToolCallsPerTurn ?: defaultMaxToolCallsPerTurn,
             reasoningEffort = effectiveEffort, requiredProviderIds = effectiveRequired,
-            approvalPolicy = effectivePolicy.approvalPolicy,
+            approvalPolicy = effectivePolicy.approvalPolicy, toolAccess = effectiveAccess,
         )
         val options = TurnOptions(turnId = null, model = resolved.modelRef, approvalPolicy = effectivePolicy.approvalPolicy, userReachable = effectivePolicy.interactive)
         return TurnEnvironment(snap.revision, resolved.canonicalEndpoint, resolved.modelRef, effectivePolicy, options, binding)
+    }
+
+    private fun assembleToolSurface(
+        pluginCaps: cc.noharry.agent.appserver.plugin.ComposedPluginCapabilities,
+        extraToolProviders: List<ToolProvider>,
+        extraProviderTrustLevel: ToolExecutionTrustLevel,
+        effectivePolicy: EffectivePermissionPolicy,
+    ): Triple<List<ToolProvider>, Map<String, ToolExecutionTrustLevel>, Set<String>> {
+        val byNormId = LinkedHashMap<String, ToolProvider>()
+        for (p in staticToolProviders) {
+            val k = p.providerId.trim().lowercase()
+            if (k !in byNormId) byNormId[k] = p
+        }
+        for (p in pluginCaps.toolProviders) {
+            val k = p.providerId.trim().lowercase()
+            if (k !in byNormId) byNormId[k] = p
+        }
+        val uniqueExtra = mutableListOf<ToolProvider>()
+        for (extra in extraToolProviders) {
+            val norm = extra.providerId.trim().lowercase()
+            if (norm !in byNormId) {
+                byNormId[norm] = extra
+                uniqueExtra += extra
+            }
+        }
+        val trustLevels = resolveTrustLevels(pluginCaps, uniqueExtra, extraProviderTrustLevel)
+        val permitted = byNormId.values.filter { PermissionIntersector.isProviderPermitted(effectivePolicy, it.providerId) }
+        val required = staticRequiredProviderIds.filterTo(LinkedHashSet()) { PermissionIntersector.isProviderPermitted(effectivePolicy, it) }
+        return Triple(permitted, trustLevels, required)
     }
 
     private fun bindTurnHooksAndCompaction(
@@ -170,10 +197,11 @@ internal class TurnEnvironmentFactory(
     private fun resolveTrustLevels(
         pluginCaps: cc.noharry.agent.appserver.plugin.ComposedPluginCapabilities,
         extraToolProviders: List<ToolProvider> = emptyList(),
+        extraProviderTrustLevel: ToolExecutionTrustLevel = ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY,
     ): Map<String, ToolExecutionTrustLevel> =
-        LinkedHashMap<String, ToolExecutionTrustLevel>().apply {
+        buildMap {
             staticToolProviders.forEach { put(it.providerId, ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY) }
-            extraToolProviders.forEach { put(it.providerId, ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY) }
+            extraToolProviders.forEach { put(it.providerId, extraProviderTrustLevel) }
             putAll(pluginCaps.providerTrustLevels)
             putAll(staticProviderTrustLevels)
         }
@@ -187,26 +215,66 @@ internal class TurnEnvironmentFactory(
             modelResolver.resolve(snap, reasoningEffort = reasoningEffort)
         }
 
-    private fun buildPolicyEvaluator(effective: EffectivePermissionPolicy): ToolPolicyEvaluator =
-        ToolPolicyEvaluator { toolName, toolRisk, sourceTrust, _, providerId ->
-            val shortName = toolName.substringAfter("__").lowercase()
-            val domain = if ("__" in toolName) toolName.substringBefore("__") else shortName
-            val isInternalSwarmTool = sourceTrust == ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY &&
-                providerId == SwarmToolProvider.DEFAULT_PROVIDER_ID &&
-                shortName in SwarmToolProvider.INTERNAL_COORDINATION_TOOLS
-            val trustedAuto = isInternalSwarmTool ||
+    private fun buildPolicyEvaluator(
+        effective: EffectivePermissionPolicy,
+        trustedPluginAutoApproveTools: Map<String, Set<String>>,
+        observedDescriptors: Map<String, () -> Set<String>>,
+    ): ToolPolicyEvaluator {
+        val evaluatorPolicy = effectiveForWildcardEvaluator(effective)
+        return ToolPolicyEvaluator { toolName, toolRisk, sourceTrust, _, providerId ->
+            val full = toolName.trim().lowercase()
+            val candidates = PermissionIntersector.candidateDescriptors(toolName, providerId).ifEmpty { listOf(full) }
+            val domain = if ("__" in full) full.substringBefore("__") else full
+            val grantedAutoApprove = trustedPluginAutoApproveTools[providerId].orEmpty()
+            val isPluginAutoApproved = isExactPluginAutoApproved(full, providerId, sourceTrust, grantedAutoApprove, observedDescriptors)
+            val trustedAuto = isPluginAutoApproved ||
                 (sourceTrust == ToolExecutionTrustLevel.UNTRUSTED_MCP && providerId in staticTrustedAutoApproveProviderIds)
             val ctx = ToolPermissionContext(
-                toolName, toolRisk, domain, isShellTool(shortName), isFileEditTool(shortName, toolRisk),
+                toolName, toolRisk, domain, candidates.any(::isShellTool), candidates.any { isFileEditTool(it, toolRisk) },
                 untrustedPackage = sourceTrust == ToolExecutionTrustLevel.UNTRUSTED_MCP,
                 providerId = providerId, trustedAutoApprove = trustedAuto,
             )
-            when (val decision = PermissionIntersector.evaluateTool(effective, ctx)) {
+            when (val decision = PermissionIntersector.evaluateTool(evaluatorPolicy, ctx)) {
                 ToolPermissionDecision.Allow -> ToolPolicyDecision.Allow
                 is ToolPermissionDecision.RequireApproval -> ToolPolicyDecision.Ask(decision.reason, decision.alwaysAsk, domain)
                 is ToolPermissionDecision.Deny -> ToolPolicyDecision.Deny(decision.reason, decision.code)
             }
         }
+    }
+
+    /** Fail-closed exact auto-approval matching against stable provider descriptor observations. */
+    private fun isExactPluginAutoApproved(
+        fullLower: String,
+        providerId: String,
+        sourceTrust: ToolExecutionTrustLevel,
+        grantedAutoApprove: Set<String>,
+        observedDescriptors: Map<String, () -> Set<String>>,
+    ): Boolean {
+        if (sourceTrust != ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY || grantedAutoApprove.isEmpty()) return false
+        val normPid = providerId.trim().lowercase()
+        val descriptors = observedDescriptors[normPid]?.invoke() ?: return false
+        if (descriptors.isEmpty()) return false
+        val prefix = "${normPid}__"
+        if (fullLower in descriptors) {
+            return fullLower in grantedAutoApprove || "${prefix}$fullLower" in grantedAutoApprove
+        }
+        if (!fullLower.startsWith(prefix)) return false
+        val shortName = fullLower.removePrefix(prefix)
+        return shortName in descriptors && (shortName in grantedAutoApprove || fullLower in grantedAutoApprove)
+    }
+
+    /** Exact allow/deny rules are enforced by Ring-1 `ToolAccess` on exact `ToolId`; retain empty & wildcard rules here. */
+    private fun effectiveForWildcardEvaluator(effective: EffectivePermissionPolicy): EffectivePermissionPolicy {
+        val allow = effective.allowedTools?.let { rules ->
+            when {
+                rules.isEmpty() -> rules
+                rules.any { '*' in it } -> rules
+                else -> null
+            }
+        }
+        val deny = effective.deniedTools.filterTo(LinkedHashSet()) { '*' in it }
+        return effective.copy(allowedTools = allow, deniedTools = deny)
+    }
 
     private fun bridgeTurnLifecycleHooks(hooks: List<HostTurnLifecycleHook>): TurnLifecycleHook? {
         if (hooks.isEmpty()) return null

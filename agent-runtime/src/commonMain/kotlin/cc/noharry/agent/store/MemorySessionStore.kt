@@ -115,7 +115,7 @@ class MemorySessionStore : SessionStore {
             is PlanResult.Failure -> return@withLock CommitResult.Conflict(plan.reason)
             is PlanResult.Ok -> plan.value
         }
-        val work = when (val plan = planWorkChanges(tree, change.work)) {
+        val work = when (val plan = planWorkChanges(tree, change.work, change.allowedWorkNamespaces)) {
             is PlanResult.Failure -> return@withLock CommitResult.Conflict(plan.reason)
             is PlanResult.Ok -> plan.value
         }
@@ -160,11 +160,15 @@ class MemorySessionStore : SessionStore {
         tree.publishedObjects[ObjectKey(streamId, objectId)]?.bytes?.copyOf()
     }
 
-    override suspend fun listPendingWork(treeId: TreeId, targetStreamId: StreamId?): List<WorkItem> = mutex.withLock {
-        ensureOpen()
-        val tree = trees[treeId]?.takeIf { !it.deleted } ?: return@withLock emptyList()
-        tree.workItems.values.filter { it.status in PENDING_WORK && (targetStreamId == null || it.targetStreamId == targetStreamId) }
-    }
+    override suspend fun listPendingWork(treeId: TreeId, targetStreamId: StreamId?): List<WorkItem> =
+        listWork(treeId, targetStreamId, PENDING_WORK)
+
+    override suspend fun listWork(treeId: TreeId, targetStreamId: StreamId?, statuses: Set<WorkStatus>): List<WorkItem> =
+        mutex.withLock {
+            ensureOpen()
+            val tree = trees[treeId]?.takeIf { !it.deleted } ?: return@withLock emptyList()
+            tree.workItems.values.filter { it.status in statuses && (targetStreamId == null || it.targetStreamId == targetStreamId) }
+        }
 
     override suspend fun deleteTree(treeId: TreeId, authority: WriteAuthority?, deletedAtEpochMillis: Long): DeleteTreeResult =
         mutex.withLock {

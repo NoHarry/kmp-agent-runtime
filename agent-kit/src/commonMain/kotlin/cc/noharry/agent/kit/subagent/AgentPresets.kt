@@ -1,6 +1,8 @@
 package cc.noharry.agent.kit.subagent
 
 import cc.noharry.agent.spi.ExperimentalAgentRuntimeApi
+import cc.noharry.agent.spi.ToolAccess
+import cc.noharry.agent.spi.ToolId
 import kotlinx.serialization.Serializable
 
 /** Strictly 3 built-in collaboration presets governing capabilities, isolation, and delegation. */
@@ -42,6 +44,7 @@ data class AgentProfilePolicy(
     val allowedTools: Set<String> = emptySet(),
     val deniedTools: Set<String> = emptySet(),
     val instructions: String = "",
+    val restrictToAllowedTools: Boolean = false,
 ) {
     init {
         require(name.isNotBlank()) { "Profile name must not be blank." }
@@ -51,12 +54,49 @@ data class AgentProfilePolicy(
         require(!canSpawn || maxSpawnDepth >= 1) { "canSpawn=true requires maxSpawnDepth >= 1." }
     }
 
-    /** Evaluates whether [toolName] is permitted by this policy's allow/deny rules. */
+    /** Returns true when either [allowedTools] or [deniedTools] contains a `*` wildcard pattern. */
+    fun hasWildcardRules(): Boolean =
+        allowedTools.any { '*' in it } || deniedTools.any { '*' in it }
+
+    /**
+     * Projects exact (non-wildcard) allow/deny rules into Ring-1's closed monotonic [ToolAccess] algebra.
+     * Wildcard allowlists/denylists are enforced by [matchesTool] against separate `(providerId, descriptor)` identities.
+     */
+    fun toToolAccess(): ToolAccess {
+        val base = when {
+            !restrictToAllowedTools && allowedTools.isEmpty() -> ToolAccess.All
+            allowedTools.isEmpty() -> ToolAccess.None
+            allowedTools.any { '*' in it } -> ToolAccess.All
+            else -> ToolAccess.of(allowedTools)
+        }
+        val exactDenied = deniedTools.filterTo(LinkedHashSet()) { '*' !in it }
+        return base.minus(exactDenied)
+    }
+
+    /** Evaluates whether [toolName] is permitted by this policy's allow/deny rules (including wildcards). */
     fun isToolAllowed(toolName: String): Boolean {
-        val normalized = normalizeToolName(toolName)
-        if (normalized in deniedTools || toolName.lowercase() in deniedTools) return false
-        if (allowedTools.isEmpty()) return true
-        return normalized in allowedTools || toolName.lowercase() in allowedTools
+        val norm = normalizeToolName(toolName)
+        if (norm.isEmpty()) return false
+        val sep = norm.indexOf("__")
+        return if (sep > 0 && sep + 2 < norm.length) {
+            matchesTool(norm.substring(0, sep), norm.substring(sep + 2))
+        } else {
+            matchesTool(null, norm)
+        }
+    }
+
+    /** Evaluates whether exact provider-qualified [toolId] is permitted by this policy (including wildcards). */
+    fun isToolAllowed(toolId: ToolId): Boolean = matchesTool(toolId.providerId, toolId.toolName)
+
+    /** Evaluates exact separate `(providerId, descriptor)` matching against [allowedTools] and [deniedTools]. */
+    fun matchesTool(providerId: String?, descriptor: String): Boolean {
+        val desc = normalizeToolName(descriptor)
+        if (desc.isEmpty()) return false
+        val pid = providerId?.let(::normalizeToolName)?.takeIf(String::isNotEmpty)
+        if (deniedTools.any { matchesPattern(normalizeToolName(it), pid, desc) }) return false
+        if (!restrictToAllowedTools && allowedTools.isEmpty()) return true
+        if (allowedTools.isEmpty()) return false
+        return allowedTools.any { matchesPattern(normalizeToolName(it), pid, desc) }
     }
 
     /** Monotonically intersects this profile with a host ceiling (never widens capabilities). */
@@ -77,12 +117,15 @@ data class AgentProfilePolicy(
             if (!nextAllowShell) addAll(AgentPresets.SHELL_TOOLS)
             if (!nextCanSpawn) addAll(AgentPresets.SPAWN_TOOLS)
         }
+        val selfRestricted = restrictToAllowedTools || allowedTools.isNotEmpty()
+        val ceilingRestricted = ceiling.restrictToAllowedTools || ceiling.allowedTools.isNotEmpty()
         val ceilingAllow = ceiling.allowedTools.mapTo(linkedSetOf(), ::normalizeToolName)
+        val nextRestricted = selfRestricted || ceilingRestricted
         val nextAllowed = when {
-            allowedTools.isEmpty() && ceilingAllow.isEmpty() -> emptySet()
-            allowedTools.isEmpty() -> ceilingAllow - extraDenied
-            ceilingAllow.isEmpty() -> allowedTools - extraDenied
-            else -> (allowedTools intersect ceilingAllow) - extraDenied
+            !nextRestricted -> emptySet()
+            !selfRestricted -> subtractDeniedTools(ceilingAllow, extraDenied)
+            !ceilingRestricted -> subtractDeniedTools(allowedTools, extraDenied)
+            else -> subtractDeniedTools(intersectToolSets(allowedTools, ceilingAllow), extraDenied)
         }
         return copy(
             workspace = nextWorkspace,
@@ -92,13 +135,77 @@ data class AgentProfilePolicy(
             allowShell = nextAllowShell,
             allowedTools = nextAllowed,
             deniedTools = extraDenied,
+            restrictToAllowedTools = nextRestricted,
         )
     }
 
     companion object {
         const val MAX_SPAWN_DEPTH_HARD_CAP: Int = 2
 
-        internal fun normalizeToolName(raw: String): String = raw.substringAfterLast("__").trim().lowercase()
+        internal fun normalizeToolName(raw: String): String = raw.trim().lowercase()
+
+        internal fun matchesPattern(pattern: String, providerId: String?, descriptor: String): Boolean {
+            if (pattern.isEmpty()) return false
+            val sep = pattern.indexOf("__")
+            if (sep > 0) {
+                val patProv = pattern.substring(0, sep)
+                val patDesc = pattern.substring(sep + 2)
+                return providerId != null && matchesWildcard(providerId, patProv) && matchesWildcard(descriptor, patDesc)
+            }
+            return matchesWildcard(descriptor, pattern)
+        }
+
+        private fun matchesWildcard(candidate: String, pattern: String): Boolean =
+            pattern == "*" || pattern == candidate || (pattern.endsWith("*") && candidate.startsWith(pattern.dropLast(1)))
+
+        internal fun isPatternSubsumedBy(candidate: String, parentPatterns: Set<String>): Boolean {
+            val (cProv, cDesc) = splitPattern(normalizeToolName(candidate))
+            return parentPatterns.any { raw ->
+                val (pProv, pDesc) = splitPattern(normalizeToolName(raw))
+                val provOk = pProv == null || (cProv != null && wildcardSubsumes(pProv, cProv))
+                provOk && wildcardSubsumes(pDesc, cDesc)
+            }
+        }
+
+        internal fun intersectToolSets(a: Set<String>, b: Set<String>): Set<String> = buildSet {
+            for (ra in a) {
+                val pa = normalizeToolName(ra); if (pa.isEmpty()) continue
+                for (rb in b) {
+                    val pb = normalizeToolName(rb); if (pb.isEmpty()) continue
+                    intersectPatternPair(pa, pb)?.let(::add)
+                }
+            }
+        }
+
+        internal fun subtractDeniedTools(allowed: Set<String>, denied: Set<String>): Set<String> =
+            allowed.filterNotTo(linkedSetOf()) { isPatternSubsumedBy(it, denied) }
+
+        private fun splitPattern(pattern: String): Pair<String?, String> {
+            val sep = pattern.indexOf("__")
+            return if (sep > 0 && sep + 2 < pattern.length) pattern.substring(0, sep) to pattern.substring(sep + 2) else null to pattern
+        }
+
+        private fun wildcardSubsumes(broad: String, narrow: String): Boolean = when {
+            broad == "*" || broad == narrow -> true
+            !broad.endsWith("*") -> false
+            else -> narrow.removeSuffix("*").startsWith(broad.dropLast(1))
+        }
+
+        private fun intersectPatternPair(a: String, b: String): String? {
+            val (provA, descA) = splitPattern(a); val (provB, descB) = splitPattern(b)
+            val prov = when {
+                provA == null -> provB; provB == null -> provA
+                else -> intersectWildcard(provA, provB) ?: return null
+            }
+            val desc = intersectWildcard(descA, descB) ?: return null
+            return if (prov != null) "${prov}__$desc" else desc
+        }
+
+        private fun intersectWildcard(a: String, b: String): String? = when {
+            wildcardSubsumes(b, a) -> a
+            wildcardSubsumes(a, b) -> b
+            else -> null
+        }
     }
 }
 
@@ -112,6 +219,7 @@ data class AgentHostProfileCeiling(
     val minWorkspaceIsolation: WorkspaceIsolationMode = WorkspaceIsolationMode.INHERIT,
     val allowedTools: Set<String> = emptySet(),
     val deniedTools: Set<String> = emptySet(),
+    val restrictToAllowedTools: Boolean = false,
 )
 
 /** Canonical definitions for the 3 built-in [AgentPreset]s. */
@@ -126,7 +234,8 @@ object AgentPresets {
     internal val SPAWN_TOOLS: Set<String> = setOf("spawn_subagent", "swarm_add")
     internal val EXPLORER_ALLOWED_TOOLS: Set<String> = setOf(
         "list_dir", "glob", "read_file", "grep", "web_search", "web_fetch",
-        "read_board", "post_message", "swarm_wait", "swarm_status", "list_subagents",
+        "read_board", "post_message", "wait_for_updates", "report_and_park",
+        "await_results", "swarm_status", "list_subagents",
     )
 
     fun parsePreset(raw: String?): AgentPreset? = when (raw?.trim()?.lowercase()) {
@@ -149,6 +258,7 @@ object AgentPresets {
             allowedTools = EXPLORER_ALLOWED_TOOLS,
             deniedTools = WRITE_TOOLS + SHELL_TOOLS + SPAWN_TOOLS,
             instructions = "Explore and inspect files read-only; never mutate workspace files or run shell commands.",
+            restrictToAllowedTools = true,
         )
         AgentPreset.WORKER -> AgentProfilePolicy(
             name = "worker",

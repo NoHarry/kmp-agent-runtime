@@ -3,6 +3,8 @@
 package cc.noharry.agent.spi
 
 import cc.noharry.agent.InputOrigin
+import cc.noharry.agent.session.ConsumptionReceipt
+import cc.noharry.agent.session.InvocationRef
 import cc.noharry.agent.session.TurnId
 import cc.noharry.agent.spi.model.ModelImage
 import kotlin.jvm.JvmOverloads
@@ -150,6 +152,9 @@ data class ToolCallContext(
     /** Executing public turn identifier ([TurnId]) for exact per-turn attribution. */
     @property:ExperimentalAgentRuntimeApi
     val turnId: TurnId? = null,
+    /** Kernel-minted invocation identity used to bind verified [ConsumptionReceipt]s. */
+    @property:ExperimentalAgentRuntimeApi
+    val invocationRef: InvocationRef? = null,
 ) {
     @JvmOverloads
     constructor(
@@ -157,7 +162,7 @@ data class ToolCallContext(
         runId: String,
         requestId: String,
         operationId: String = "",
-    ) : this(sessionId, runId, requestId, operationId, origin = null, turnId = null)
+    ) : this(sessionId, runId, requestId, operationId, origin = null, turnId = null, invocationRef = null)
 
     constructor(
         sessionId: String,
@@ -165,7 +170,16 @@ data class ToolCallContext(
         requestId: String,
         operationId: String,
         origin: InputOrigin?,
-    ) : this(sessionId, runId, requestId, operationId, origin, turnId = null)
+    ) : this(sessionId, runId, requestId, operationId, origin, turnId = null, invocationRef = null)
+
+    constructor(
+        sessionId: String,
+        runId: String,
+        requestId: String,
+        operationId: String,
+        origin: InputOrigin?,
+        turnId: TurnId?,
+    ) : this(sessionId, runId, requestId, operationId, origin, turnId, invocationRef = null)
 }
 
 /**
@@ -240,7 +254,31 @@ data class ToolCallResult(
      */
     @property:ExperimentalAgentRuntimeApi
     val modelContent: String? = null,
+    /**
+     * Verified consumption receipts honored ONLY for [ToolExecutionTrustLevel.TRUSTED_FIRST_PARTY]
+     * providers on successful calls whose [ConsumptionReceipt.invocation] matches the executing call.
+     */
+    @property:ExperimentalAgentRuntimeApi
+    val consumptionReceipts: List<ConsumptionReceipt> = emptyList(),
 ) {
+    constructor(
+        success: Boolean,
+        resultJson: String,
+        retryable: Boolean = false,
+        trace: ToolCallTrace? = null,
+        images: List<ModelImage> = emptyList(),
+        commitStatus: RuntimeCommitStatus?,
+        reconciledOperations: List<OperationResolution>,
+        outcomeKind: ToolOutcomeKind?,
+        proposeTurnCompletion: Boolean,
+        proposedCompletionText: String?,
+        modelContent: String?,
+    ) : this(
+        success, resultJson, retryable, trace, images, commitStatus, reconciledOperations, outcomeKind,
+        proposeTurnCompletion = proposeTurnCompletion, proposedCompletionText = proposedCompletionText,
+        modelContent = modelContent, consumptionReceipts = emptyList(),
+    )
+
     constructor(
         success: Boolean,
         resultJson: String,
@@ -255,7 +293,7 @@ data class ToolCallResult(
     ) : this(
         success, resultJson, retryable, trace, images, commitStatus, reconciledOperations, outcomeKind,
         proposeTurnCompletion = proposeTurnCompletion, proposedCompletionText = proposedCompletionText,
-        modelContent = null,
+        modelContent = null, consumptionReceipts = emptyList(),
     )
 
     constructor(

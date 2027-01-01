@@ -6,6 +6,7 @@ import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
 import cc.noharry.agent.appserver.models.CoreModelsPlugin
 import cc.noharry.agent.appserver.plugin.AppServerPlugin
+import cc.noharry.agent.appserver.plugin.PluginGrant
 import cc.noharry.agent.appserver.protocol.ExperimentalAppServerApi
 import cc.noharry.agent.appserver.protocol.transport.BoundedMessageChannel
 import cc.noharry.agent.appserver.protocol.transport.MessageChannel
@@ -142,6 +143,8 @@ class AndroidAppServerHost private constructor(
             val store = FlogSessionStore(profileDir.absolutePath, flogConfig)
             val discovered = if (discoverManifestPlugins) PluginDiscovery.find(appContext, plugins, ignoredPlugins) else emptyList()
             val allPlugins = plugins + discovered
+            val discoveredGrants = discovered.filter { resolveBuiltInPluginGrant(it) == null }
+                .associate { it.pluginId.trim() to PluginGrant.hostToolPlugin() }
             val baseConfig = AppServerConfig(
                 store = store,
                 clientFactory = clientFactory,
@@ -150,6 +153,7 @@ class AndroidAppServerHost private constructor(
                 officialEndpoints = CoreModelsPlugin.officialEndpoints(),
                 toolProviders = toolProviders,
                 plugins = allPlugins,
+                pluginGrants = discoveredGrants,
             )
             val finalConfig = configure?.invoke(baseConfig) ?: baseConfig
             val host = AndroidAppServerHost(profileDir, store, AppServer(finalConfig))

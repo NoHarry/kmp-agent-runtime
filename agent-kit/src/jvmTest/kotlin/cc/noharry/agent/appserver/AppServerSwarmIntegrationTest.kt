@@ -6,7 +6,8 @@ import cc.noharry.agent.ApprovalPolicy
 import cc.noharry.agent.appserver.core.AppServer
 import cc.noharry.agent.appserver.core.AppServerConfig
 import cc.noharry.agent.appserver.core.ProfilePermissionPolicy
-import cc.noharry.agent.appserver.core.SwarmHostConfig
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPluginConfig
 import cc.noharry.agent.appserver.plugin.AppServerPlugin
 import cc.noharry.agent.appserver.plugin.PluginRegistrar
 import cc.noharry.agent.appserver.plugin.PluginRuntimeBridge
@@ -91,9 +92,9 @@ class AppServerSwarmIntegrationTest {
                 "launch-swarm-root" in text && "member_id" !in text -> { emit(ModelEvent.ToolCall("r1", "swarm_add", """{"name":"worker1","preset":"worker","brief":"initial-brief"}""")); emit(ModelEvent.Completed) }
                 "launch-swarm-root" in text -> { emit(ModelEvent.TextDelta("spawned")); emit(ModelEvent.Completed) }
                 "second-pass-token" in text && "round2-posted" !in text -> { emit(ModelEvent.ToolCall("w2-p", "post_message", """{"text":"round2-posted ok"}""")); emit(ModelEvent.Completed) }
-                "second-pass-token" in text -> { emit(ModelEvent.ToolCall("w2-w", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
+                "second-pass-token" in text -> { emit(ModelEvent.ToolCall("w2-w", "report_and_park", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
                 "initial-brief" in text && "round1-posted" !in text -> { emit(ModelEvent.ToolCall("w1-p", "post_message", """{"text":"round1-posted secret=TOPSECRET99"}""")); emit(ModelEvent.Completed) }
-                "initial-brief" in text -> { emit(ModelEvent.ToolCall("w1-w", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
+                "initial-brief" in text -> { emit(ModelEvent.ToolCall("w1-w", "report_and_park", """{"mentions_only":true}""")); emit(ModelEvent.Completed) }
                 else -> { emit(ModelEvent.TextDelta("idle")); emit(ModelEvent.Completed) }
             }
         }
@@ -103,11 +104,12 @@ class AppServerSwarmIntegrationTest {
     fun swarmRpcsChannelAPushRedactionAndWakeCycleOverDiskFlog() = runBlocking {
         val dir = Files.createTempDirectory("swarm-rpc-flog").toFile()
         val store = openFlog(dir)
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true, defaultMaxWakes = 4))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { rpcLifecycleModel() },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                swarmConfig = SwarmHostConfig(enableTools = true, defaultMaxWakes = 4),
+                plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -132,7 +134,7 @@ class AppServerSwarmIntegrationTest {
             assertTrue(board1.messages.any { "round1-posted" in it.body && "TOPSECRET99" !in it.body })
             awaitCondition { boardEvents.any { it.message?.body?.contains("round1-posted") == true } }
             assertTrue(boardEvents.none { it.message?.body?.contains("TOPSECRET99") == true })
-            assertTrue(rosterEvents.any { it.member.name == "worker1" && it.member.state == SwarmMemberStateDto.PARKED })
+            awaitCondition { rosterEvents.any { it.member.name == "worker1" && it.member.state == SwarmMemberStateDto.PARKED } }
             assertEquals(0, server.leaseAwareStore.activeLeaseCount())
             assertZeroOsLocksOnDisk(dir, TreeId(sid))
 
@@ -184,13 +186,13 @@ class AppServerSwarmIntegrationTest {
                     emit(ModelEvent.ToolCall("e-w", "write_file", "{}")); emit(ModelEvent.Completed)
                 }
                 "explorer-task" in text -> {
-                    emit(ModelEvent.ToolCall("e-wait", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed)
+                    emit(ModelEvent.ToolCall("e-wait", "report_and_park", """{"report":"explorer-done","mentions_only":true}""")); emit(ModelEvent.Completed)
                 }
                 "worker-task" in text && "write_file" !in text -> {
                     emit(ModelEvent.ToolCall("w-w", "write_file", "{}")); emit(ModelEvent.Completed)
                 }
                 "worker-task" in text -> {
-                    emit(ModelEvent.ToolCall("w-wait", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed)
+                    emit(ModelEvent.ToolCall("w-wait", "report_and_park", """{"report":"worker-done","mentions_only":true}""")); emit(ModelEvent.Completed)
                 }
                 else -> { emit(ModelEvent.TextDelta("ok")); emit(ModelEvent.Completed) }
             }
@@ -203,11 +205,12 @@ class AppServerSwarmIntegrationTest {
         val store = openFlog(dir)
         val active = AtomicInteger(0); val peak = AtomicInteger(0)
         val sharedFs = SerializedMultiToolProvider(active, peak)
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { presetConcurrencyModel() },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(sharedFs), swarmConfig = SwarmHostConfig(enableTools = true),
+                toolProviders = listOf(sharedFs), plugins = listOf(multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -217,10 +220,10 @@ class AppServerSwarmIntegrationTest {
             client.initialize(InitializeParams("tui", ceiling = ConnectionCeilingDto(maxApprovalMode = ApprovalMode.APPROVE_ALL)))
             val sid = client.createSession(SessionCreateParams()).sessionId
             val treeId = TreeId(sid)
-            val expAuth = server.deriveSwarmAuthorization(treeId, SessionId(sid), AgentPreset.EXPLORER)
-            val wrkAuth = server.deriveSwarmAuthorization(treeId, SessionId(sid), AgentPreset.WORKER)
-            server.swarmCoordinator.addMember(treeId, SessionId(sid), SwarmMemberSpec("exp1", AgentPreset.EXPLORER, "explorer-task", authorizationJson = expAuth.encodeJson()))
-            server.swarmCoordinator.addMember(treeId, SessionId(sid), SwarmMemberSpec("wrk1", AgentPreset.WORKER, "worker-task", authorizationJson = wrkAuth.encodeJson()))
+            val expAuth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(sid), AgentPreset.EXPLORER)
+            val wrkAuth = multiAgent.deriveSwarmAuthorization(treeId, SessionId(sid), AgentPreset.WORKER)
+            multiAgent.swarmCoordinator.addMember(treeId, SessionId(sid), SwarmMemberSpec("exp1", AgentPreset.EXPLORER, "explorer-task", authorizationJson = expAuth.encodeJson()))
+            multiAgent.swarmCoordinator.addMember(treeId, SessionId(sid), SwarmMemberSpec("wrk1", AgentPreset.WORKER, "worker-task", authorizationJson = wrkAuth.encodeJson()))
             awaitCondition {
                 val ms = client.swarmStatus(sid).members
                 ms.size == 2 && ms.all { it.state == SwarmMemberStateDto.PARKED }
@@ -246,10 +249,10 @@ class AppServerSwarmIntegrationTest {
                     emit(ModelEvent.ToolCall("sh1", "exec_command", "{}")); emit(ModelEvent.Completed)
                 }
                 "restart-wake-one" in text -> {
-                    emit(ModelEvent.ToolCall("p1", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed)
+                    emit(ModelEvent.ToolCall("p1", "report_and_park", """{"report":"wake-one-checked","mentions_only":true}""")); emit(ModelEvent.Completed)
                 }
                 else -> {
-                    emit(ModelEvent.ToolCall("p0", "swarm_wait", """{"mentions_only":true}""")); emit(ModelEvent.Completed)
+                    emit(ModelEvent.ToolCall("p0", "report_and_park", """{"report":"boot-ready","mentions_only":true}""")); emit(ModelEvent.Completed)
                 }
             }
         }
@@ -266,11 +269,12 @@ class AppServerSwarmIntegrationTest {
 
     private suspend fun spawnRestrictedWorkerBeforeRestart(dir: File, shellCalls: AtomicInteger, wakeCalls: AtomicInteger): String {
         val store1 = openFlog(dir)
+        val multiAgent1 = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true, defaultMaxWakes = 1))
         val server1 = AppServer(
             AppServerConfig(
                 store = store1, clientFactory = WireModelClientFactory { restartAuthModel(wakeCalls) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = false, fileEditEnabled = true),
-                toolProviders = listOf(shellTool(shellCalls)), swarmConfig = SwarmHostConfig(enableTools = true, defaultMaxWakes = 1),
+                toolProviders = listOf(shellTool(shellCalls)), plugins = listOf(multiAgent1),
             ),
         )
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -278,9 +282,9 @@ class AppServerSwarmIntegrationTest {
             server1.start()
             val c1 = attach(server1, scope1, "c1").also { it.initialize(InitializeParams("tui")) }
             val sid = c1.createSession(SessionCreateParams()).sessionId
-            val auth = server1.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
+            val auth = multiAgent1.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
             assertFalse(auth.allowShell)
-            server1.swarmCoordinator.addMember(TreeId(sid), SessionId(sid), SwarmMemberSpec("persist1", AgentPreset.WORKER, "boot-brief", authorizationJson = auth.encodeJson()))
+            multiAgent1.swarmCoordinator.addMember(TreeId(sid), SessionId(sid), SwarmMemberSpec("persist1", AgentPreset.WORKER, "boot-brief", authorizationJson = auth.encodeJson()))
             awaitCondition { c1.swarmStatus(sid).members.any { it.name == "persist1" && it.state == SwarmMemberStateDto.PARKED } }
             assertEquals(0, server1.leaseAwareStore.activeLeaseCount())
             c1.close()
@@ -296,11 +300,12 @@ class AppServerSwarmIntegrationTest {
 
         // Restart with a MORE PERMISSIVE server (shellEnabled=true, APPROVE_ALL) on the SAME disk .flog store!
         val store2 = openFlog(dir)
+        val multiAgent2 = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true, defaultMaxWakes = 99))
         val server2 = AppServer(
             AppServerConfig(
                 store = store2, clientFactory = WireModelClientFactory { restartAuthModel(wakeCalls) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, shellEnabled = true, fileEditEnabled = true),
-                toolProviders = listOf(shellTool(shellCalls)), swarmConfig = SwarmHostConfig(enableTools = true, defaultMaxWakes = 99),
+                toolProviders = listOf(shellTool(shellCalls)), plugins = listOf(multiAgent2),
             ),
         )
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -332,7 +337,7 @@ class AppServerSwarmIntegrationTest {
                     workerEntered.complete(Unit)
                     try { delay(10_000L) } finally { timeline += "worker-drained" }
                 } else {
-                    emit(ModelEvent.ToolCall("park", "swarm_wait", """{"mentions_only":true}"""))
+                    emit(ModelEvent.ToolCall("park", "report_and_park", """{"report":"bg-ready","mentions_only":true}"""))
                     emit(ModelEvent.Completed)
                 }
             }
@@ -349,11 +354,12 @@ class AppServerSwarmIntegrationTest {
             override suspend fun register(registrar: PluginRegistrar, runtimeBridge: PluginRuntimeBridge) = Unit
             override suspend fun onShutdown() { timeline += "plugin-shutdown" }
         }
+        val multiAgent = MultiAgentPlugin(MultiAgentPluginConfig(enableSwarmTools = true))
         val server = AppServer(
             AppServerConfig(
                 store = store, clientFactory = WireModelClientFactory { lifecycleModel(workerEntered, timeline) },
                 profilePolicy = ProfilePermissionPolicy(ApprovalPolicy.APPROVE_ALL, allowUnsignedPackages = true),
-                plugins = listOf(orderPlugin), swarmConfig = SwarmHostConfig(enableTools = true),
+                plugins = listOf(orderPlugin, multiAgent),
             ),
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -361,8 +367,8 @@ class AppServerSwarmIntegrationTest {
             server.start()
             val client = attach(server, scope, "c-life").also { it.initialize(InitializeParams("tui")) }
             val sid = client.createSession(SessionCreateParams()).sessionId
-            val auth = server.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
-            server.swarmCoordinator.addMember(TreeId(sid), SessionId(sid), SwarmMemberSpec("bg1", AgentPreset.WORKER, "quick-park", authorizationJson = auth.encodeJson()))
+            val auth = multiAgent.deriveSwarmAuthorization(TreeId(sid), SessionId(sid), AgentPreset.WORKER)
+            multiAgent.swarmCoordinator.addMember(TreeId(sid), SessionId(sid), SwarmMemberSpec("bg1", AgentPreset.WORKER, "quick-park", authorizationJson = auth.encodeJson()))
             awaitCondition { client.swarmStatus(sid).members.any { it.name == "bg1" && it.state == SwarmMemberStateDto.PARKED } }
 
             assertTrue(server.prepareForBackground(2_000L))

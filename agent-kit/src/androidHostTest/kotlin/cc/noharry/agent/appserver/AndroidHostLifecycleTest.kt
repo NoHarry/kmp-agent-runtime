@@ -11,6 +11,7 @@ import cc.noharry.agent.appserver.android.SafWorkspaceBridge
 import cc.noharry.agent.appserver.android.TurnForegroundController
 import cc.noharry.agent.appserver.android.WorkManagerWakeup
 import cc.noharry.agent.appserver.models.ModelsPlugin
+import cc.noharry.agent.appserver.multiagent.MultiAgentPlugin
 import cc.noharry.agent.model.WireModelClientFactory
 import cc.noharry.agent.session.SessionId
 import cc.noharry.agent.session.SessionOptions
@@ -69,6 +70,32 @@ class AndroidHostLifecycleTest {
         }
         val discovered = PluginDiscovery.declared(bundle, app.classLoader)
         assertEquals(listOf(ModelsPlugin.pluginId), discovered.map { it.pluginId })
+    }
+
+    @Test
+    fun manifestMultiAgentPluginRetainsItsBuiltInGrant() = runBlocking {
+        AppServerTesting.reset()
+        val pm = app.packageManager
+        @Suppress("DEPRECATION")
+        val info = pm.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_META_DATA)
+        val original = info.applicationInfo!!.metaData
+        info.applicationInfo!!.metaData = Bundle().apply {
+            putString(MultiAgentPlugin::class.java.name, PluginDiscovery.MANIFEST_VALUE)
+        }
+        val shadow = org.robolectric.Shadows.shadowOf(pm)
+        shadow.installPackage(info)
+        try {
+            val host = AndroidAppServerHost.install(
+                app, WireModelClientFactory { EchoClient }, profileName = "manifest-" + System.nanoTime(),
+            )
+            host.start()
+            assertTrue(MultiAgentPlugin.PLUGIN_ID in host.server.pluginKernel.loadedPluginIds())
+            assertFalse(MultiAgentPlugin.PLUGIN_ID in host.server.config.pluginGrants)
+        } finally {
+            AppServerTesting.reset()
+            info.applicationInfo!!.metaData = original
+            shadow.installPackage(info)
+        }
     }
 
     @Test

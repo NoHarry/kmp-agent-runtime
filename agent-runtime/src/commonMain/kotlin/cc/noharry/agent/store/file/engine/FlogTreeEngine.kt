@@ -208,7 +208,7 @@ internal class FlogTreeEngine(
             val actual = state.headSeq(sid)
             if (actual != expected) return CommitResult.Conflict("Head mismatch for '${sid.value}': expected $expected, actual $actual.")
         }
-        (planFlogWork(state, change.work) as? EnginePlan.Conflict)?.let { return CommitResult.Conflict(it.reason) }
+        (planFlogWork(state, change.work, change.allowedWorkNamespaces) as? EnginePlan.Conflict)?.let { return CommitResult.Conflict(it.reason) }
         (planFlogSummaries(state, change.summaryPatch, sessionExistsGlobally, aliasHolderGlobally) as? EnginePlan.Conflict)
             ?.let { return CommitResult.Conflict(it.reason) }
         val safeEnd = maxOf(state.lastValidEndOffset, state.lastPublishedEndOffset)
